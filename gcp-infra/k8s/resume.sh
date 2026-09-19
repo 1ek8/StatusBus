@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# StatusBus — resume the worker compute after `pause.sh`.
+#
+# Idempotent. Starts the (stopped, disk-backed) control plane and waits for its
+# bootstrap to refresh the join token into Secret Manager; then scales the
+# worker + US-consumer MIGs back to their normal sizes. New worker VMs boot
+# from the pinned templates → full reinstall + join (the chaos-tested path); the
+# US consumer VM re-pulls its image.
+#
+# Order matters: the control plane must be up BEFORE the worker MIG is sized up —
+# worker.sh retries fetching the join command for ~10 min window.
+#
+# Usage:   ./resume.sh [--verify]
+#   --verify  run post-flight checks (nodes/pods/ticks) after recovery; polls
+#             up to ~10 min for fresh ticks to confirm both regions recovered.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="variables.env"
+[ -f "$HERE/$SRC" ] || SRC="variables.env.example"
+# shellcheck source=/dev/null
+. "$HERE/$SRC"
+
+SSH_KEY="${SSH_KEY:-/tmp/sbk8s/k8s-key}"
+CONTROL_NAME="k8s-control-plane"
+WORKERS_MIG="k8s-workers"
+US_MIG="us-consumers"
+WORKER_COUNT="${CLUSTER_WORKER_COUNT:-2}"
+US_SIZE=1
+
+VERIFY=0
+for arg in "$@"; do
+    case "$arg" in
+        --verify) VERIFY=1 ;;
+        *) echo "usage: $0 [--verify]" >&2; exit 2 ;;
+    esac
+done
+
+RESUME_START="$(date -u +%Y-%m-%d\ %H:%M:%S)"
+
+log() { echo "[resume] $(date -u +%H:%M:%S) $*"; }
+fail() { echo "[resume] ERROR: $*" >&2; exit 1; }
+
+# kubectl on the control plane via IAP SSH (quiet-passes gcloud's per-call noise).
+k8s() {
+    gcloud compute ssh "ubuntu@$CONTROL_NAME" --zone="$CLUSTER_ZONE" \
+        --ssh-key-file="$SSH_KEY" --tunnel-through-iap \
+        --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $*" \
+        </dev/null 2>&1 | grep -vE "WARNING:|NumPy|cloud.google.com/iap"
+    return "${PIPESTATUS[0]}"
+}
+
+instance_state() { # $1=vm $2=zone
+    gcloud compute instances describe "$1" --zone="$2" --project="$PROJECT_ID" \
+        --format="value(status)" 2>/dev/null || true
+}
+
+resize() { # $1=mig $2=zone $3=size
+    gcloud compute instance-groups managed resize "$1" \
+        --zone="$2" --size="$3" --project="$PROJECT_ID" \
+        2>&1 | grep -vE "WARNING:|cloud.google.com/iap" || true
+}
+
+start_control_plane() {
+    local st
+    st="$(instance_state "$CONTROL_NAME" "$CLUSTER_ZONE")"
+    if [ "$st" != "RUNNING" ]; then
+        log "starting $CONTROL_NAME (was $st)"
+        gcloud compute instances start "$CONTROL_NAME" --zone="$CLUSTER_ZONE" --project="$PROJECT_ID"
+    else
+        log "$CONTROL_NAME already running"
+    fi
+
+    log "waiting for control-plane bootstrap (kubeadm skip-init + join-token refresh)"
+    for i in $(seq 1 72); do
+        if gcloud compute instances get-serial-port-output "$CONTROL_NAME" \
+            --zone="$CLUSTER_ZONE" --project="$PROJECT_ID" --port=1 2>/dev/null \
+            | grep -q "control-plane bootstrap complete"; then
+            log "control-plane bootstrap complete (${i}x10s)"
+            return 0
+        fi
+        sleep 10
+    done
+    fail "control-plane bootstrap never reported complete (timed out after 12 min)"
+}
+
+wait_for_apiserver() {
+    log "waiting for the API server (kubectl reachable)"
+    for i in $(seq 1 36); do
+        if k8s get nodes >/dev/null 2>&1; then
+            log "API server reachable (${i}x10s)"
+            return 0
+        fi
+        sleep 10
+    done
+    fail "API server not reachable after 6 min"
+}
+
+wait_for_nodes_ready() {
+    local expect=$((1 + WORKER_COUNT))
+    log "waiting for $expect Ready nodes (fresh workers reinstalling + joining; be patient)"
+    for i in $(seq 1 90); do
+        local ready
+        ready="$(k8s get nodes --no-headers 2>/dev/null | grep -cw Ready || true)"
+        if [ "${ready:-0}" -ge "$expect" ]; then
+            log "all $expect nodes Ready (${i}x10s)"
+            k8s get nodes
+            return 0
+        fi
+        sleep 10
+    done
+    log "WARN: only ${ready:-0}/$expect nodes Ready after 15 min — show current state:"
+    k8s get nodes || true
+    return 1
+}
+
+wait_for_pods() {
+    log "waiting for producer + consumer pods to be Running"
+    for i in $(seq 1 60); do
+        local running
+        running="$(k8s -n statusbus-workloads get pods --no-headers 2>/dev/null \
+            | awk '$3=="Running"' | wc -l | tr -d ' ')"
+        if [ "${running:-0}" -ge 3 ]; then
+            log "producer + consumers Running (${i}x10s)"
+            k8s -n statusbus-workloads get pods -o wide
+            return 0
+        fi
+        sleep 10
+    done
+    log "WARN: workload pods not all Running after 10 min — current state:"
+    k8s -n statusbus-workloads get pods -o wide || true
+    return 1
+}
+
+cleanup_stale_nodes() {
+    # Any node still NotReady after everything above is a tombstone from a
+    # pre-pause instance the MIG replaced with a differently-named clone.
+    local stale
+    stale="$(k8s get nodes --no-headers 2>/dev/null \
+        | awk '$2=="NotReady" && $1!="'"$CONTROL_NAME"'" {print $1}' || true)"
+    if [ -n "$stale" ]; then
+        log "deleting stale NotReady nodes:"
+        echo "$stale"
+        for n in $stale; do k8s delete node "$n" --ignore-not-found >/dev/null 2>&1 || true; done
+    fi
+}
+
+postflight_check() {
+    log "post-flight: nodes"
+    k8s get nodes || fail "cannot reach cluster after resume"
+    log "post-flight: workloads"
+    k8s -n statusbus-workloads get pods -o wide || true
+
+    command -v psql >/dev/null 2>&1 || { log "psql not installed — skipping tick verification"; return 0; }
+    local db
+    db="$(gcloud secrets versions access latest --secret=statusbus-db-url --project="$PROJECT_ID" 2>/dev/null || true)"
+    [ -n "$db" ] || { log "cannot read statusbus-db-url — skipping tick verification"; return 0; }
+
+    log "waiting for fresh ticks (producer cadence 5 min) in BOTH regions since $RESUME_START"
+    for i in $(seq 1 60); do
+        local both=0 fresh=0 ts newest
+        while read -r ts; do
+            case "$ts" in "") continue;; esac
+            fresh=1
+            newest="$(printf '%s\n' "$ts" | awk -F'|' '{print $2}')"
+            if [ -n "$newest" ] && [ "$newest" \> "$RESUME_START" ]; then
+                both=1
+            fi
+        done < <(psql "$db" -t -A -c 'SELECT t.region_id, max(t."createdAt") FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null)
+
+        if [ "$both" -eq 1 ]; then
+            log "both regions ticking again:"
+            psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
+            return 0
+        fi
+        [ "$fresh" -eq 1 ] && sleep 10
+    done
+    log "WARN: fresh ticks not confirmed within 10 min — latest ticks:"
+    psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null || true
+    return 1
+}
+
+start_control_plane
+wait_for_apiserver
+
+log "scaling $WORKERS_MIG to $WORKER_COUNT"
+resize "$WORKERS_MIG" "$CLUSTER_ZONE" "$WORKER_COUNT"
+log "scaling $US_MIG to $US_SIZE"
+resize "$US_MIG" "$US_ZONE" "$US_SIZE"
+
+wait_for_nodes_ready || { cleanup_stale_nodes; fail "nodes did not all come Ready"; }
+wait_for_pods || { cleanup_stale_nodes; fail "workloads not all Running"; }
+cleanup_stale_nodes
+
+log "resume complete."
+if [ "$VERIFY" -eq 1 ]; then
+    postflight_check || exit $?
+    log "post-flight OK — both regions recovering ticks."
+fi
