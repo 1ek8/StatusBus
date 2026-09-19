@@ -226,9 +226,58 @@ gcloud billing budgets list --billing-account=01D8A7-0E84E2-ACFA0F --format=tabl
 ./gcp-infra/k8s/scripts/upstash-stats.sh   # uses bun + redis, shows total_cmds + est 30-day
 ```
 
+## 9. Pause & Resume (cost control)
+
+Shutdown the worker compute between review cycles and start it again. **Yes, this is
+supported** — it is the plan the whole bootstrap was built around:
+
+- **Control plane** is *stopped* (never deleted) — its persistent boot disk holds etcd +
+  the cluster CA. On start, the bootstrap-script skip-init path refreshes the join token.
+- **Workers + US consumer** are disposable MIG members — sized to `0` (VMs + disks
+  deleted), recreated from the pinned templates on resume (the chaos-tested path).
+- **Cloud Run / Neon / Upstash keep running** at ~zero cost while paused (scale-to-zero /
+  autosuspend / idle). The public UI stays reachable with frozen data.
+
+Managed by two idempotent scripts:
+
+```bash
+cd gcp-infra/k8s
+./pause.sh --verify      # health-check first (aborts if unhealthy), then tear down
+./resume.sh --verify     # bring back up + confirm nodes/pods/ticks both regions
+```
+
+Drop `--verify` to skip the checks (pause still asks nothing; it just does the work).
+
+### What `pause.sh` does
+
+1. (with `--verify`) Pre-flight: 3 nodes Ready, producer + 2 consumer pods Running;
+   prints last-tick times. Aborts **without** pausing if anything is unhealthy.
+2. `resize k8s-workers --size=0` (asia-south1-a) and `resize us-consumers --size=0`
+   (us-central1-a) — instances + disks deleted.
+3. `stop k8s-control-plane` — only storage cost remains while stopped
+   (≈ **$1–2/mo** instead of ~$27/mo).
+
+### What `resume.sh` does
+
+1. `start k8s-control-plane`; waits for the `control-plane bootstrap complete` serial
+   marker (kubeadm skip-init + join-token refresh, ~2–3 min).
+2. Waits for the API server, then sizes both MIGs back up (`k8s-workers=2`,
+   `us-consumers=1`).
+3. Waits for all 3 nodes Ready (fresh workers reinstall + join, ~3–8 min) and the
+   producer + consumer pods Running.
+4. Deletes stale `NotReady` worker node objects left over from the pre-pause instances.
+5. (with `--verify`) Polls up to 10 min for fresh ticks in **both** regions since resume
+   started, confirming monitoring recovered end-to-end.
+
+**Timing:** bring-down ~2 min; bring-up ~10–15 min (US consumer re-pulls its ~1.3 GB
+image across the ocean — the slowest step).
+
+> **Tip:** after a long pause, run `./resume.sh --verify` before demoing so any tick
+> staleness is confirmed gone before a recruiter looks.
+
 ---
 
-## 9. Common Gotchas
+## 10. Common Gotchas
 
 | Symptom | Fix |
 | --- | --- |
@@ -249,6 +298,8 @@ gcloud billing budgets list --billing-account=01D8A7-0E84E2-ACFA0F --format=tabl
 | Worker bootstrap | `gcp-infra/k8s/bootstrap/worker.sh` |
 | US consumer bootstrap | `gcp-infra/k8s/bootstrap/us-consumer.sh` |
 | Cluster secrets (AR pull, SM env) | `gcp-infra/k8s/setup-cluster-secrets.sh` |
+| Pause worker compute (cost control) | `gcp-infra/k8s/pause.sh` |
+| Resume worker compute after pause | `gcp-infra/k8s/resume.sh` |
 | Budget alert | `gcp-infra/k8s/create-budget.sh` |
 | Upstash headroom | `gcp-infra/k8s/scripts/upstash-stats.sh` |
 | Worker image build | `cloudbuild/statusbus-workers.yaml` |
