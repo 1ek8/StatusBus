@@ -21,7 +21,7 @@ SRC="variables.env"
 # shellcheck source=/dev/null
 . "$HERE/$SRC"
 
-SSH_KEY="${SSH_KEY:-/tmp/sbk8s/k8s-key}"
+SSH_KEY="${SSH_KEY:-$([ -f "$HOME/.ssh/k8s-iap" ] && echo "$HOME/.ssh/k8s-iap" || echo /tmp/sbk8s/k8s-key)}"
 CONTROL_NAME="k8s-control-plane"
 WORKERS_MIG="k8s-workers"
 US_MIG="us-consumers"

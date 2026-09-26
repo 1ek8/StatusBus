@@ -21,7 +21,7 @@ SRC="variables.env"
 # shellcheck source=/dev/null
 . "$HERE/$SRC"
 
-SSH_KEY="${SSH_KEY:-/tmp/sbk8s/k8s-key}"
+SSH_KEY="${SSH_KEY:-$([ -f "$HOME/.ssh/k8s-iap" ] && echo "$HOME/.ssh/k8s-iap" || echo /tmp/sbk8s/k8s-key)}"
 CONTROL_NAME="k8s-control-plane"
 WORKERS_MIG="k8s-workers"
 US_MIG="us-consumers"
@@ -42,10 +42,15 @@ log() { echo "[resume] $(date -u +%H:%M:%S) $*"; }
 fail() { echo "[resume] ERROR: $*" >&2; exit 1; }
 
 # kubectl on the control plane via IAP SSH (quiet-passes gcloud's per-call noise).
+# Args are shell-escaped (%q) so complex kubectl args (jsonpath, --key, ...)
+# arrive intact on the remote side.
 k8s() {
+    local arg c=""
+    for arg in "$@"; do c+="$(printf ' %q' "$arg")"; done
+    c="${c# }"
     gcloud compute ssh "ubuntu@$CONTROL_NAME" --zone="$CLUSTER_ZONE" \
         --ssh-key-file="$SSH_KEY" --tunnel-through-iap \
-        --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $*" \
+        --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $c" \
         </dev/null 2>&1 | grep -vE "WARNING:|NumPy|cloud.google.com/iap"
     return "${PIPESTATUS[0]}"
 }
@@ -96,50 +101,85 @@ wait_for_apiserver() {
     fail "API server not reachable after 6 min"
 }
 
+# The current worker instance names (fresh VMs from the pinned template). These
+# become the k8s node names once they join. Pre-pause node tombstones have OLD
+# names and stay Ready for a grace window after restart, so node-status counting
+# alone is not enough — we wait on the *actual* instance names.
+worker_names() {
+    local out
+    out="$(gcloud compute instance-groups managed list-instances "$WORKERS_MIG" \
+        --zone="$CLUSTER_ZONE" --project="$PROJECT_ID" \
+        --format='value(instance.basename())' 2>/dev/null | grep -v '^$' || true)"
+    # Only trust a COMPLETE snapshot: the MIG briefly returns a partial set while
+    # finalizing instances, and a partial set would let stale nodes slip through.
+    [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = "${WORKER_COUNT}" ] || return 1
+    printf '%s\n' "$out"
+}
+
+expected_nodes() {
+    local w
+    w="$(worker_names || true)"
+    [ -n "$w" ] || return 1
+    echo "$CONTROL_NAME $w" | tr '\n' ' ' | tr -s ' '
+}
+
 wait_for_nodes_ready() {
-    local expect=$((1 + WORKER_COUNT))
-    log "waiting for $expect Ready nodes (fresh workers reinstalling + joining; be patient)"
+    log "waiting for $((${WORKER_COUNT} + 1)) nodes Ready (fresh workers reinstalling + joining; be patient)"
     for i in $(seq 1 90); do
-        local ready
-        ready="$(k8s get nodes --no-headers 2>/dev/null | grep -cw Ready || true)"
-        if [ "${ready:-0}" -ge "$expect" ]; then
-            log "all $expect nodes Ready (${i}x10s)"
+        local exp all=0 ready=0 st n
+        exp="$(expected_nodes || true)"
+        [ -n "$exp" ] || { sleep 10; continue; }   # MIG instances not spawned yet
+        ready=0; all=1
+        for n in $exp; do
+            st="$(k8s get node "$n" --no-headers 2>/dev/null | awk -v n="$n" '$1==n {print $2}')"
+            [ "$st" = "Ready" ] || all=0
+            [ "$st" = "Ready" ] && ready=$((ready + 1))
+        done
+        if [ "$all" -eq 1 ]; then
+            log "all $((${WORKER_COUNT} + 1)) expected nodes Ready (${i}x10s): $exp"
             k8s get nodes
             return 0
         fi
         sleep 10
     done
-    log "WARN: only ${ready:-0}/$expect nodes Ready after 15 min — show current state:"
+    log "WARN: expected nodes not all Ready after 15 min (rounds: $i) — current state:"
     k8s get nodes || true
     return 1
 }
 
 wait_for_pods() {
-    log "waiting for producer + consumer pods to be Running"
+    log "waiting for producer + consumer pods to be Running on fresh nodes"
     for i in $(seq 1 60); do
-        local running
-        running="$(k8s -n statusbus-workloads get pods --no-headers 2>/dev/null \
-            | awk '$3=="Running"' | wc -l | tr -d ' ')"
-        if [ "${running:-0}" -ge 3 ]; then
-            log "producer + consumers Running (${i}x10s)"
+        local exp running
+        exp="$(expected_nodes || true)"
+        [ -n "$exp" ] || { sleep 10; continue; }
+        # jsonpath avoids column-alignment surprises (RESTARTS shows "1 (N ago)")
+        # and terminating pods on stale nodes are excluded by the node check.
+        running="$(k8s -n statusbus-workloads get pods \
+            -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.spec.nodeName}{"\n"}{end}' 2>/dev/null \
+            | awk -F'|' -v e="$exp" '$1 == "Running" { split(e, a, " "); for (x in a) if ($2 == a[x]) n++ } END { print n + 0 }')"
+        if [ "$running" -ge "$((WORKER_COUNT + 1))" ]; then
+            log "producer + consumers Running on fresh nodes (${i}x10s)"
             k8s -n statusbus-workloads get pods -o wide
             return 0
         fi
         sleep 10
     done
-    log "WARN: workload pods not all Running after 10 min — current state:"
+    log "WARN: workload pods not all Running on fresh nodes after 10 min — current state:"
     k8s -n statusbus-workloads get pods -o wide || true
     return 1
 }
 
 cleanup_stale_nodes() {
-    # Any node still NotReady after everything above is a tombstone from a
-    # pre-pause instance the MIG replaced with a differently-named clone.
-    local stale
+    # Node objects whose names don't match the current instances are tombstones
+    # from pre-pause VMs (the MIG recreated them with new names on resume).
+    local exp stale
+    exp="$(expected_nodes || true)"
+    [ -n "$exp" ] || return 0
     stale="$(k8s get nodes --no-headers 2>/dev/null \
-        | awk '$2=="NotReady" && $1!="'"$CONTROL_NAME"'" {print $1}' || true)"
+        | awk -v e="$exp" 'index(" " e " ", " " $1 " ") == 0 { print $1 }' || true)"
     if [ -n "$stale" ]; then
-        log "deleting stale NotReady nodes:"
+        log "deleting stale node tombstones:"
         echo "$stale"
         for n in $stale; do k8s delete node "$n" --ignore-not-found >/dev/null 2>&1 || true; done
     fi
