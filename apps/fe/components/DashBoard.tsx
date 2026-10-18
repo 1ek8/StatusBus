@@ -277,9 +277,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onLogout }) => {
                             <tbody className="divide-y divide-slate-700">
                                 {websites.map((website) => (
                                     <tr key={website.id} className="hover:bg-slate-700/30 transition-colors">
-                                        <td className="px-6 py-4 whitespace-nowrap">
+                                        <td className="px-6 py-4 whitespace-nowrap cursor-pointer" onClick={() => router.push(`/website/${website.id}`)}>
                                             <div>
-                                                <div className="text-sm text-slate-400">{website.url}</div>
+                                                <div className="text-sm text-slate-400 hover:text-blue-400 hover:underline transition-colors" title="View uptime history">
+                                                    {website.url}
+                                                </div>
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
