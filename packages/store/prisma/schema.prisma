@@ -32,7 +32,7 @@ model Region {
 }
 
 model WebsiteTick {
-  id          String      @id       @default(uuid())
+  id          String      @id @default(uuid())
   rt_ms       Int
   status      WebsiteStatus
   region_id   String
@@ -40,6 +40,8 @@ model WebsiteTick {
   region      Region                @relation(fields: [region_id], references: [id])
   website     Website               @relation(fields: [website_id], references: [id], onDelete: Cascade)
   createdAt   DateTime              @default(now())
+
+  @@index([website_id, createdAt])
 }
 
 enum WebsiteStatus {
