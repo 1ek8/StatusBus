@@ -187,6 +187,99 @@ app.get("/websites", authMiddleWare, async (req, res) =>{
     res.json({ websites: formatted });
 });
 
+// --- Uptime history: bucketed ticks for the per-website uptime graph ---
+// Windows are UTC epoch-aligned so both series and tick buckets share boundaries.
+const HISTORY_WINDOWS = {
+    "24h": { bucketSec: 1800, buckets: 48 }, // 30-min buckets
+    "7d": { bucketSec: 14400, buckets: 42 }, // 4-hour buckets
+    "30d": { bucketSec: 86400, buckets: 30 }, // 1-day buckets
+} as const;
+
+interface HistoryRow {
+    t: Date;
+    up: number;
+    down: number;
+    unknown: number;
+    avg_rt_ms: number | null;
+}
+
+app.get("/website/:websiteId/history", authMiddleWare, async (req, res) => {
+    const window = String(req.query.window ?? "");
+    const cfg = HISTORY_WINDOWS[window as keyof typeof HISTORY_WINDOWS];
+    if (!cfg) {
+        return res.status(400).json({ error: "window must be one of: 24h, 7d, 30d" });
+    }
+    const website = await prisma.website.findFirst({
+        where: { user_id: req.user_id, id: req.params.websiteId },
+        select: { id: true },
+    });
+    if (!website) {
+        return res.status(409).json({ message: "Not Found" });
+    }
+    try {
+        // generate_series keeps the x-axis continuous: empty buckets (outages,
+        // paused cluster, website not yet added) come back as zeros so the
+        // frontend renders an honest gap instead of a shrunk range.
+        const rows = await prisma.$queryRaw<HistoryRow[]>`
+            WITH series AS (
+                SELECT to_timestamp(
+                    floor(extract(epoch FROM now()) / ${cfg.bucketSec}::double precision)::bigint * ${cfg.bucketSec}::bigint
+                    - (${cfg.buckets}::int - 1 - i) * ${cfg.bucketSec}::bigint
+                ) AT TIME ZONE 'UTC' AS t
+                FROM generate_series(0, ${cfg.buckets - 1}::int) AS i
+            ),
+            tick_buckets AS (
+                SELECT
+                    floor(extract(epoch FROM tk."createdAt") / ${cfg.bucketSec}::double precision)::bigint
+                        * ${cfg.bucketSec}::bigint AS bucket_ts,
+                    COUNT(*) FILTER (WHERE tk.status = 'Up')::int      AS up,
+                    COUNT(*) FILTER (WHERE tk.status = 'Down')::int     AS down,
+                    COUNT(*) FILTER (WHERE tk.status = 'Unknown')::int  AS unknown,
+                    AVG(tk.rt_ms)::double precision                     AS avg_rt_ms
+                FROM "WebsiteTick" tk
+                WHERE tk.website_id = ${website.id}
+                  AND tk."createdAt" >= now()
+                        - make_interval(secs => (${cfg.buckets}::int * ${cfg.bucketSec}::int)::double precision)
+                GROUP BY 1
+            )
+            SELECT s.t,
+                   COALESCE(k.up, 0)      AS up,
+                   COALESCE(k.down, 0)    AS down,
+                   COALESCE(k.unknown, 0) AS unknown,
+                   k.avg_rt_ms            AS avg_rt_ms
+            FROM series s
+            LEFT JOIN tick_buckets k ON k.bucket_ts = extract(epoch FROM s.t)::bigint
+            ORDER BY s.t
+        `;
+
+        let up = 0;
+        let down = 0;
+        let unknown = 0;
+        for (const r of rows) {
+            up += r.up;
+            down += r.down;
+            unknown += r.unknown;
+        }
+        const checks = up + down + unknown;
+        res.json({
+            window,
+            bucketSec: cfg.bucketSec,
+            uptimePct: checks === 0 ? null : Math.round((up / checks) * 100000) / 1000,
+            totals: { up, down, unknown, checks },
+            buckets: rows.map((r) => ({
+                t: r.t,
+                up: r.up,
+                down: r.down,
+                unknown: r.unknown,
+                avgRtMs: r.avg_rt_ms === null ? null : Math.round(r.avg_rt_ms),
+            })),
+        });
+    } catch (error) {
+        console.error("History fetch failed:", error);
+        res.status(500).json({ error: "Unable to fetch website history" });
+    }
+});
+
 app.get("/monitoring/websites", internalAuth, async (req, res) => {
   try {
     const websites = await prisma.website.findMany({
