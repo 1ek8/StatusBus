@@ -15,31 +15,48 @@ const SignUp: React.FC = () => {
         password: '',
         confirmPassword: ''
     });
+    const [error, setError] = useState('');
+    const [isSubmitting, setIsSubmitting] = useState(false);
 
     const handleSubmit = async (e: React.FormEvent) => {
-        console.log('handleSubmit() called')
         e.preventDefault();
+        setError('');
+
+        if (!passwordsMatch) {
+            setError('Passwords do not match.');
+            return;
+        }
+        if (!formData.username.trim() || !formData.password) {
+            setError('Please enter a username and password.');
+            return;
+        }
+
+        setIsSubmitting(true);
         try {
-            const response = await axios.post(`${BACKEND_URL}/user/signup`,{
-                    username: formData.username,
-                    password: formData.password
-                })
-    
-            if(response.status == 200) {
-                console.log('Sign up successful:', formData);
-                router.push('/signin');
+            await axios.post(`${BACKEND_URL}/user/signup`, {
+                username: formData.username.trim(),
+                password: formData.password
+            });
+            router.push('/signin');
+        } catch (err) {
+            if (axios.isAxiosError(err)) {
+                const status = err.response?.status;
+                if (status === 409) {
+                    setError('That username is already taken. Try signing in instead.');
+                } else if (status === 400 || status === 403) {
+                    setError('That username is not valid. Please try another one.');
+                } else if (status && status >= 500) {
+                    setError('The service is temporarily unavailable. Please try again in a moment.');
+                } else if (!err.response) {
+                    setError('Could not reach the server. Please check your connection and try again.');
+                } else {
+                    setError('Sign up failed. Please try again.');
+                }
             } else {
-                console.error('Sign up failed:', response.data);
+                setError('Sign up failed. Please try again.');
             }
-            
-        } catch (error) {
-            console.error('An error occurred during sign up:', error);
-        
-            if (axios.isAxiosError(error) && error.response) {
-                console.error('Server responded with:', error.response.status, error.response.data);
-            } else {
-                console.error('A non-axios error occurred:', error);
-            }
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
@@ -168,13 +185,19 @@ const SignUp: React.FC = () => {
                         </div>
                     </div>
 
+                    {error && (
+                        <p className="text-sm text-red-400 text-center" role="alert">
+                            {error}
+                        </p>
+                    )}
+
                     <div>
                         <button
                             type="submit"
-                            disabled={ !passwordsMatch}
+                            disabled={!passwordsMatch || isSubmitting}
                             className="group relative w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-all duration-200 transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
                         >
-                            Create account
+                            {isSubmitting ? 'Creating account…' : 'Create account'}
                         </button>
                     </div>
 

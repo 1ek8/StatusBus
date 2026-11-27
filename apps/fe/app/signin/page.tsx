@@ -16,21 +16,42 @@ const SignIn: React.FC = () => {
     });
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    const [isSubmitting, setIsSubmitting] = useState(false);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setError('');
         setNotice('');
+        if (!formData.username.trim() || !formData.password) {
+            setError('Please enter your username and password.');
+            return;
+        }
+        setIsSubmitting(true);
         try {
             const response = await axios.post(`${BACKEND_URL}/user/signin`, {
-                username: formData.username,
+                username: formData.username.trim(),
                 password: formData.password
-            })
+            });
 
-            setToken(response.data.jwt, formData.rememberMe)
+            setToken(response.data.jwt, formData.rememberMe);
             router.push('/dashboard');
-        } catch {
-            setError("Invalid username or password. Please try again.")
+        } catch (err) {
+            if (axios.isAxiosError(err)) {
+                const status = err.response?.status;
+                if (status === 401 || status === 400) {
+                    setError('Invalid username or password. Please try again.');
+                } else if (status === 403 || (status && status >= 500)) {
+                    setError('The service is temporarily unavailable. Please try again in a moment.');
+                } else if (!err.response) {
+                    setError('Could not reach the server. Please check your connection and try again.');
+                } else {
+                    setError('Sign in failed. Please try again.');
+                }
+            } else {
+                setError('Sign in failed. Please try again.');
+            }
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
@@ -155,9 +176,10 @@ const SignIn: React.FC = () => {
                     <div>
                         <button
                             type="submit"
-                            className="group relative w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-all duration-200 transform hover:scale-105"
+                            disabled={isSubmitting}
+                            className="group relative w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-all duration-200 transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
                         >
-                            Sign in
+                            {isSubmitting ? 'Signing in…' : 'Sign in'}
                         </button>
                     </div>
 

@@ -56,9 +56,12 @@ app.post("/user/signup", async (req, res) => {
         res.json({
             id: user.id
         })
-    } catch (error) {
-        res.status(403).send("");
-        return;
+    } catch (error: any) {
+        if (error?.code === "P2002") {
+            return res.status(409).json({ error: "Username is already taken" });
+        }
+        console.error("Signup failed:", error);
+        return res.status(503).json({ error: "Service temporarily unavailable" });
     }
 })
 
@@ -100,7 +103,8 @@ app.post("/user/signin", async (req, res) => {
             jwt: token
         })
     } catch (error) {
-        res.status(403).send("Couldnt retrieve user data from database");
+        console.error("Signin failed:", error);
+        res.status(503).json({ error: "Service temporarily unavailable" });
         return;
     }
 })
