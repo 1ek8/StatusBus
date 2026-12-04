@@ -59,3 +59,6 @@ todo.txt
 
 # direnv (per-dir gcloud project)
 .envrc
+
+# Personal resources (never commit)
+resources/
