@@ -14,6 +14,8 @@ steps:
       - '--memory=512Mi'
       - '--cpu=1'
       - '--min-instances=0'
+      - '--max-instances=2'
+      - '--add-cloudsql-instances=${PROJECT_ID}:asia-south1:statusbus-db'
       - '--set-secrets=DATABASE_URL=statusbus-db-url:latest,JWT_SECRET=statusbus-jwt:latest,INTERNAL_KEY=statusbus-internal-key:latest'
       - '--quiet'
 images:
