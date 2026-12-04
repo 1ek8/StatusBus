@@ -341,6 +341,31 @@ app.post("/monitoring/tick", internalAuth, async (req, res) => {
   }
 });
 
+app.get("/monitoring/tick-health", internalAuth, async (_req, res) => {
+  try {
+    const rows = await prisma.$queryRaw<
+      { region_id: string; last_tick: Date | string | null; ticks: number }[]
+    >`
+      SELECT region_id,
+             max("createdAt") AS last_tick,
+             count(*)::int    AS ticks
+      FROM "WebsiteTick"
+      GROUP BY region_id
+      ORDER BY region_id
+    `;
+    res.json({
+      regions: rows.map((r) => ({
+        region_id: r.region_id,
+        lastTick: r.last_tick ? new Date(r.last_tick).toISOString() : null,
+        ticks: r.ticks,
+      })),
+    });
+  } catch (error) {
+    console.error("Tick health failed:", error);
+    res.status(500).json({ error: "Unable to read tick health" });
+  }
+});
+
 app.get("/health", (req, res) => {
     res.status(200).send('ok')
 });

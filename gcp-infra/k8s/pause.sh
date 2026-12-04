@@ -51,13 +51,38 @@ instance_state() { # $1=vm $2=zone
         --format="value(status)" 2>/dev/null || true
 }
 
-# last tick timestamp per region (best-effort; needs local gcloud + psql)
-tick_latest() {
-    command -v psql >/dev/null 2>&1 || { echo "psql not installed — skipping tick check" >&2; return 0; }
+# Latest tick per region, DB-agnostic. Prefers the internal API (works with the
+# Cloud SQL socket URL used by Cloud Run), falls back to psql for a TCP URL.
+tick_json() {
+    local key
+    key="$(gcloud secrets versions access latest --secret=statusbus-internal-key --project="$PROJECT_ID" 2>/dev/null || true)"
+    [ -n "$key" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -sf -m 15 -H "x-internal-key: $key" "${API_URL%/}/monitoring/tick-health" 2>/dev/null
+}
+
+tick_table() {
+    local json
+    json="$(tick_json || true)"
+    if [ -n "$json" ] && command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$json" | python3 -c 'import sys,json
+d=json.load(sys.stdin)
+for r in d.get("regions", []):
+    ts=(r.get("lastTick") or "no ticks")
+    if ts != "no ticks":
+        ts=ts.replace("T"," ").replace("Z","")[:19]
+    print(str(r.get("region_id"))+" | "+str(r.get("ticks"))+" | "+ts)' 2>/dev/null && return 0
+    fi
+    command -v psql >/dev/null 2>&1 || return 1
     local db
     db="$(gcloud secrets versions access latest --secret=statusbus-db-url --project="$PROJECT_ID" 2>/dev/null || true)"
-    [ -n "$db" ] || { echo "cannot read statusbus-db-url — skipping tick check" >&2; return 0; }
-    psql "$db" -t -A -F ' | ' -c 'SELECT t.region_id, max(t."createdAt") FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null || echo "tick query failed — skipping tick check" >&2
+    case "$db" in ""|*"/cloudsql/"*) return 1 ;; esac
+    psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
+}
+
+# last tick timestamp per region (best-effort; informational only)
+tick_latest() {
+    tick_table || echo "tick check unavailable — skipping tick check" >&2
 }
 
 preflight_check() {

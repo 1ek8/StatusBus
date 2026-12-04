@@ -185,16 +185,63 @@ cleanup_stale_nodes() {
     fi
 }
 
+# Latest tick per region, DB-agnostic. Prefers the internal API (works with the
+# Cloud SQL socket URL used by Cloud Run), falls back to psql for a TCP URL.
+tick_json() {
+    local key
+    key="$(gcloud secrets versions access latest --secret=statusbus-internal-key --project="$PROJECT_ID" 2>/dev/null || true)"
+    [ -n "$key" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -sf -m 15 -H "x-internal-key: $key" "${API_URL%/}/monitoring/tick-health" 2>/dev/null
+}
+
+tick_rows() {
+    local json
+    json="$(tick_json || true)"
+    if [ -n "$json" ] && command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$json" | python3 -c 'import sys,json
+d=json.load(sys.stdin)
+for r in d.get("regions", []):
+    ts=(r.get("lastTick") or "")
+    if ts:
+        ts=ts.replace("T"," ").replace("Z","")[:19]
+    print(str(r.get("region_id"))+"|"+ts)' 2>/dev/null && return 0
+    fi
+    command -v psql >/dev/null 2>&1 || return 1
+    local db
+    db="$(gcloud secrets versions access latest --secret=statusbus-db-url --project="$PROJECT_ID" 2>/dev/null || true)"
+    case "$db" in ""|*"/cloudsql/"*) return 1 ;; esac
+    psql "$db" -t -A -c 'SELECT t.region_id, max(t."createdAt") FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
+}
+
+tick_table() {
+    local json
+    json="$(tick_json || true)"
+    if [ -n "$json" ] && command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$json" | python3 -c 'import sys,json
+d=json.load(sys.stdin)
+for r in d.get("regions", []):
+    ts=(r.get("lastTick") or "no ticks")
+    if ts != "no ticks":
+        ts=ts.replace("T"," ").replace("Z","")[:19]
+    print(str(r.get("region_id"))+" | "+str(r.get("ticks"))+" | "+ts)' 2>/dev/null && return 0
+    fi
+    command -v psql >/dev/null 2>&1 || return 1
+    local db
+    db="$(gcloud secrets versions access latest --secret=statusbus-db-url --project="$PROJECT_ID" 2>/dev/null || true)"
+    case "$db" in ""|*"/cloudsql/"*) return 1 ;; esac
+    psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
+}
+
 postflight_check() {
     log "post-flight: nodes"
     k8s get nodes || fail "cannot reach cluster after resume"
     log "post-flight: workloads"
     k8s -n statusbus-workloads get pods -o wide || true
 
-    command -v psql >/dev/null 2>&1 || { log "psql not installed — skipping tick verification"; return 0; }
-    local db
-    db="$(gcloud secrets versions access latest --secret=statusbus-db-url --project="$PROJECT_ID" 2>/dev/null || true)"
-    [ -n "$db" ] || { log "cannot read statusbus-db-url — skipping tick verification"; return 0; }
+    local key
+    key="$(gcloud secrets versions access latest --secret=statusbus-internal-key --project="$PROJECT_ID" 2>/dev/null || true)"
+    [ -n "$key" ] || { log "cannot read statusbus-internal-key — skipping tick verification"; return 0; }
 
     log "waiting for fresh ticks (producer cadence 5 min) in BOTH regions since $RESUME_START"
     for i in $(seq 1 60); do
@@ -206,17 +253,17 @@ postflight_check() {
             if [ -n "$newest" ] && [ "$newest" \> "$RESUME_START" ]; then
                 both=1
             fi
-        done < <(psql "$db" -t -A -c 'SELECT t.region_id, max(t."createdAt") FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null)
+        done < <(tick_rows)
 
         if [ "$both" -eq 1 ]; then
             log "both regions ticking again:"
-            psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
+            tick_table
             return 0
         fi
         [ "$fresh" -eq 1 ] && sleep 10
     done
     log "WARN: fresh ticks not confirmed within 10 min — latest ticks:"
-    psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null || true
+    tick_table || true
     return 1
 }
 
