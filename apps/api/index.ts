@@ -197,6 +197,8 @@ const HISTORY_WINDOWS = {
     "24h": { bucketSec: 1800, buckets: 48 }, // 30-min buckets
     "7d": { bucketSec: 14400, buckets: 42 }, // 4-hour buckets
     "30d": { bucketSec: 86400, buckets: 30 }, // 1-day buckets
+    "90d": { bucketSec: 86400, buckets: 90 }, // 1-day buckets
+    "180d": { bucketSec: 86400, buckets: 180 }, // 1-day buckets
 } as const;
 
 interface HistoryRow {

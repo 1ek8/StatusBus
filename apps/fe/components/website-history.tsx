@@ -16,7 +16,7 @@ import {
 import { BACKEND_URL } from "../lib/utils";
 import { getToken, clearToken } from "../lib/auth";
 
-type WindowKey = "24h" | "7d" | "30d";
+type WindowKey = "24h" | "7d" | "30d" | "90d" | "180d";
 
 interface RawBucket {
     t: string;
@@ -40,7 +40,13 @@ interface HistoryResponse {
     buckets: RawBucket[];
 }
 
-const WINDOWS: WindowKey[] = ["24h", "7d", "30d"];
+const WINDOWS: { key: WindowKey; label: string }[] = [
+    { key: "24h", label: "24h" },
+    { key: "7d", label: "7d" },
+    { key: "30d", label: "30d" },
+    { key: "90d", label: "90d" },
+    { key: "180d", label: "6mo" },
+];
 
 const COLORS = {
     up: "#22c55e",
@@ -83,7 +89,7 @@ const fmtRange = (startIso: string, bucketSec: number): string => {
 
 const fmtShort = (startIso: string, window: WindowKey): string => {
     const d = new Date(startIso);
-    if (window === "30d") {
+    if (window === "30d" || window === "90d" || window === "180d") {
         return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
     }
     if (window === "7d") {
@@ -200,20 +206,22 @@ const WebsiteHistory: React.FC<WebsiteHistoryProps> = ({ websiteId }) => {
                             ? "—"
                             : `${history.uptimePct}%`}
                     </span>
-                    <span className="text-sm text-slate-400">over last {windowKey}</span>
+                    <span className="text-sm text-slate-400">
+                        over last {WINDOWS.find((w) => w.key === windowKey)?.label ?? windowKey}
+                    </span>
                 </div>
                 <div className="flex rounded-lg border border-slate-600 overflow-hidden text-sm">
                     {WINDOWS.map((w) => (
                         <button
-                            key={w}
-                            onClick={() => setWindowKey(w)}
+                            key={w.key}
+                            onClick={() => setWindowKey(w.key)}
                             className={`px-4 py-1.5 transition-colors ${
-                                windowKey === w
+                                windowKey === w.key
                                     ? "bg-blue-600 text-white"
                                     : "bg-slate-700 text-slate-300 hover:bg-slate-600"
                             }`}
                         >
-                            {w}
+                            {w.label}
                         </button>
                     ))}
                 </div>
