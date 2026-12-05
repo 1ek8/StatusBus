@@ -53,7 +53,7 @@ deployed public URL, a website that hangs instead of erroring.
   - **Privacy:** anyone could read every user's monitored-site list.
   - **Forgery:** `POST /monitoring/tick` accepted any body — an attacker could claim any site
     is `Up`/`Down`, corrupting every user's dashboard.
-  - **Abuse/cost:** unlimited fake ticks = unbounded Neon writes.
+  - **Abuse/cost:** unlimited fake ticks = unbounded database writes.
   - **Robustness:** trusted malformed data (tick for a deleted site) crashed with a Prisma
     FK error (`P2003`) → HTTP 500 instead of a clean 4xx.
 - **The fix:**

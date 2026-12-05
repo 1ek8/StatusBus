@@ -142,10 +142,12 @@ A is the plan.
 - **Each region's consumer uses its own consumer group** (`REGION_ID=1` / `2`), so *every*
   event fans out to both regions independently — the distributed design works exactly as
   documented in `docs/ARCHITECTURE.md` and `docs/WORKFLOW.md`.
-- **DB region re-evaluation.** With a US consumer also writing ticks, moving Neon from
-  `us-east-2` to `ap-south-1` is no longer obviously a win — the US node would then write
-  ticks cross-continent. Tick volume is tiny either way; decide with real latency numbers
-  during implementation.
+- **DB region — resolved.** The original note weighed moving Neon from `us-east-2` to
+  `ap-south-1` against cross-continent writes from the US consumer. We eventually migrated
+  off Neon entirely to **Cloud SQL Postgres 18 in `asia-south1`** (connected over the Cloud
+  Run Unix socket), which removes the extra ocean hop for the India-side API. Tick volume is
+  tiny, so the US consumer writing to Mumbai is acceptable. Neon was left frozen as a
+  fallback (secret `statusbus-db-url-neon`).
 - **Real probing means physical location.** A `REGION_ID=2` consumer sitting on the Mumbai
   cluster would write ticks *labeled* "US" from a Mumbai machine. "Region" is a physical
   fact, not a config flag: the probe must originate from a US data center.

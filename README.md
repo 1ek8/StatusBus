@@ -18,7 +18,7 @@ flags each site as **Up** or **Down**. The interesting part is *how* it checks:
 
 Built as a **Bun + Turborepo monorepo** — Express 5 API, Next.js 15 frontend, Redis-Stream
 workers, Prisma 7 data layer — designed to run via **Docker Compose**, **kind** (local
-Kubernetes), or the **live GCP deployment** (Cloud Run edge + Neon/Upstash + self-managed
+Kubernetes), or the **live GCP deployment** (Cloud Run edge + Cloud SQL/Upstash + self-managed
 kubeadm worker mesh).
 
 ---
@@ -51,9 +51,9 @@ Browser ──▶ apps/fe (Next.js, :3000)
                  │  JWT + CORS
                  ▼
       apps/api (Express + Prisma, :3001) ──▶ PostgreSQL
-      public:   /user/signup, /user/signin,   (User, Website, Region, WebsiteTick)
-      internal: /website, /websites, /status/:id, /health,
-                /monitoring/websites, /monitoring/tick
+      public:   /user/signup, /user/signin, /health   (User, Website, Region, WebsiteTick)
+      JWT:      /website, /websites, /status/:id, /website/:id/history
+      internal: /monitoring/websites, /monitoring/tick, /monitoring/tick-health
                  ▲                     │
                  │  POST /monitoring/tick │  GET /monitoring/websites (every 60s)
                  │  {website_id, region_id│  by the producer
@@ -186,7 +186,7 @@ Three targets are supported — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for
 2. **kind** — the same stack on a local Kubernetes cluster (`kind-deploy/deploy.sh`).
 3. **GCP (live)** — the public edge (FE + API) runs on **Cloud Run** behind Cloudflare
    (`https://statusbus.byaniket.site` / `https://api-statusbus.byaniket.site`), PostgreSQL
-   on **Neon**, Redis on **Upstash**. The monitoring mesh runs on **GCP compute**: a
+   on **Cloud SQL**, Redis on **Upstash**. The monitoring mesh runs on **GCP compute**: a
    self-managed kubeadm cluster in `asia-south1-a` (on-demand control plane running the
    producer + 2 spot workers running the India consumer) plus a standalone spot consumer
    VM in `us-central1-a` for the US vantage. Bring-up and ops:

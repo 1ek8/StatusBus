@@ -15,7 +15,7 @@ consumer.
   users ─▶ FE/API ───────┐                          ┌─ k8s-control-plane (on-demand, producer)
                          │  /monitoring/*           └─ k8s-worker-1/2 (spot, consumer REGION_ID=1)
                          ▼
-                    Neon Postgres                   Upstash Redis (ap-south-1)  ◀──── us-consumer (spot, us-central1-a)
+                    Cloud SQL Postgres (asia-south1) Upstash Redis (ap-south-1)  ◀──── us-consumer (spot, us-central1-a)
 ```
 
 ## Order of operations
@@ -23,8 +23,10 @@ consumer.
 1. `cp variables.env.example variables.env` and set `SUBNET` / tag to taste.
 2. Enable APIs (one-time):
    ```bash
-   gcloud services enable compute.googleapis.com container.googleapis.com
+   gcloud services enable compute.googleapis.com container.googleapis.com sqladmin.googleapis.com
    ```
+   The Cloud SQL instance (`statusbus-db`) is created separately — see
+   [`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md).
    Grant the default compute SA Secret Manager access (the startup scripts
    read `statusbus-redis-url` / `statusbus-internal-key` / `k8s-join-command`
    from Secret Manager):
@@ -92,7 +94,7 @@ kubectl get nodes
 kubectl get pods -A
 ```
 
-- Ticks from both regions land in Neon; API keys: `region_id=1` (India) and
+- Ticks from both regions land in Cloud SQL; API keys: `region_id=1` (India) and
   `region_id=2` (US).
 - Spot test: delete a worker (`gcloud compute instances delete k8s-worker-…`)
   and confirm the group creates a replacement that rejoins Ready.
@@ -105,6 +107,6 @@ kubectl get pods -A
 | 2 workers | spot | ~8 |
 | us-consumer | spot | ~4 |
 | Upstash Redis | free tier | 0 |
-| Neon | free tier | 0 |
+| Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~28–30** |
+| **Total** | | **~39–43** |

@@ -131,13 +131,15 @@ Base: `http://localhost:3001` (local) or `https://api-statusbus.byaniket.site` (
 | 3 | `POST /website` | yes | `{url}` | `200 {id}` | `411 {}` (no url) |
 | 4 | `GET /websites` | yes | — | `200 {websites:[{id,url,status,responseTime,lastChecked}]}` | — |
 | 5 | `GET /status/:websiteId` | yes | path param | `200 {url,id,user_id}` | `409 {message:"Not Found"}` |
-| 6 | `GET /monitoring/websites` | internal | — | `200 {websites:[{id,url,user_id}]}` | `500 {error}` |
-| 7 | `POST /monitoring/tick` | internal | `{website_id, region_id, rt_ms, status}` | `200 {tick}` | `400`/`500 {error}` |
-| 8 | `GET /health` | — | — | `200 "ok"` | — |
+| 6 | `GET /website/:websiteId/history` | yes | `?window=24h\|7d\|30d\|90d\|180d` | `200 {window,bucketSec,uptimePct,totals,buckets}` | `400`/`409` |
+| 7 | `GET /monitoring/websites` | internal | — | `200 {websites:[{id,url,user_id}]}` | `500 {error}` |
+| 8 | `POST /monitoring/tick` | internal | `{website_id, region_id, rt_ms, status}` | `200 {tick}` | `400`/`500 {error}` |
+| 9 | `GET /monitoring/tick-health` | internal | — | `200 {regions:[{region_id,lastTick,ticks}]}` | `500 {error}` |
+| 10 | `GET /health` | — | — | `200 "ok"` | — |
 
 - **Auth entitlement**: `Authorization: Bearer <jwt>`; sets `req.user_id` from the verified
   `sub`. Sessions expire after 7 days.
-- **Internal endpoints** (`/monitoring/websites`, `/monitoring/tick`) are not public —
+- **Internal endpoints** (`/monitoring/websites`, `/monitoring/tick`, `/monitoring/tick-health`) are not public —
   they require the `x-internal-key` header, compared constant-time against
   `process.env.INTERNAL_KEY`. They are the only bridge between the worker pipeline and
   the DB.

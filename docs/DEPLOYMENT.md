@@ -4,7 +4,7 @@
 
 The application runs on three deployment shapes:
 
-1. **Live production (GCP, current)** — Cloud Run (API/FE) + Neon Postgres + Upstash Redis,
+1. **Live production (GCP, current)** — Cloud Run (API/FE) + Cloud SQL Postgres + Upstash Redis,
    with the **worker mesh** on a self-managed kubeadm cluster (India consumers) and a
    standalone spot VM (US consumer).
 2. **Local (docker-compose)** — the full stack on one machine for development.
@@ -28,7 +28,7 @@ bundled output.
       │  https://statusbus.byaniket.site        https://api-statusbus.byaniket.site
       ▼
  Cloud Run             (asia-south1)
-   statusbus-fe ──────────▶ statusbus-api ──▶ Neon Postgres (ap-south-1, free tier)
+   statusbus-fe ──────────▶ statusbus-api ──▶ Cloud SQL Postgres 18 (asia-south1, db-f1-micro)
          │                       ▲
          │   /monitoring/* (x-internal-key)   │  GET /monitoring/websites (producer, 5 min)
          ▼                       │            ▼
@@ -41,12 +41,17 @@ bundled output.
 | Layer | Where | Character |
 | --- | --- | --- |
 | FE + API | Cloud Run, `asia-south1` | always-on, behind Cloudflare; domain `statusbus.byaniket.site` / `api-statusbus.byaniket.site` |
-| Database | **Neon** Postgres (`ap-south-1`) | free tier; connection URL in Secret Manager as `statusbus-db-url` |
+| Database | **Cloud SQL** Postgres 18 (`asia-south1-a`) | instance `statusbus-db` (`db-f1-micro`, zonal, 10 GB SSD, daily backups); Cloud Run attaches it with `--add-cloudsql-instances` and connects over the Unix socket; URL in Secret Manager as `statusbus-db-url` (frozen Neon fallback in `statusbus-db-url-neon`) |
 | Redis | **Upstash** (`ap-south-1`) | free tier (500 K commands/mo, currently ~160 K est.); URL in Secret Manager as `statusbus-redis-url` |
 | India consumers | kubeadm cluster `asia-south1-a` | control plane (on-demand, `e2-small`) + 2 spot workers (MIG), consumer group `1` |
 | US consumer | standalone spot VM `us-central1-a` (MIG) | dockerized consumer, group `2`, `CONSUMER_ID` from container hostname |
 | Secrets | GCP Secret Manager | `statusbus-db-url`, `statusbus-redis-url`, `statusbus-internal-key`, `k8s-join-command` (+ SM admin on the compute SA) |
 | Cost guardrail | GCP budget | INR 2500 (~$30) on billing account, thresholds 60/90/100 %, default email alerts (`gcp-infra/k8s/create-budget.sh`) |
+
+The API reaches Cloud SQL through Cloud Run's built-in connector
+(`--add-cloudsql-instances`) over the Unix socket — no Serverless VPC connector and no
+public database access. The API service is capped at `--max-instances=2` because the
+`db-f1-micro` instance allows 25 connections and each instance keeps a pg pool of up to 10.
 
 ### Worker bring-up & ops
 
@@ -65,9 +70,9 @@ Cost baseline (as of the k8s rollout, `e2-small`, asia-south1 + us-central1):
 | 2 workers | spot | ~8 |
 | us-consumer | spot | ~4 |
 | Upstash Redis | free tier | 0 |
-| Neon | free tier | 0 |
+| Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~28–30** |
+| **Total** | | **~39–43** |
 
 ## 2. Local Development — docker-compose
 

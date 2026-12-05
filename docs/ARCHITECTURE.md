@@ -14,7 +14,7 @@ The multi-region deployment (live) runs the **edge** (API + dashboard) on Cloud 
 **monitoring mesh** on disposable VMs per region — India consumers on a self-managed
 kubeadm cluster, the US consumer on a standalone spot VM:
 
-- The **API and database are centralized** (Cloud Run + Neon Postgres; Redis on Upstash).
+- The **API and database are centralized** (Cloud Run + Cloud SQL Postgres; Redis on Upstash).
 - A **single shared Redis Stream** fans monitoring jobs out to every region.
 - **Each region runs its own consumers** (a consumer group named after the region) so that
   every region independently checks every website.
@@ -42,8 +42,8 @@ The worker infrastructure (bootstrap scripts, chaos-proven self-healing) is docu
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │                              apps/api (Express 5)                            │
 │   REST API · JWT auth · zod validation · Prisma (packages/store)             │
-│   Public endpoints:  user/signup, user/signin, website, websites, status/:id │
-│   Internal endpoints: monitoring/websites, monitoring/tick, health           │
+│   Public: user/signup, user/signin · JWT: website(s), status, history        │
+│   Internal endpoints: monitoring/websites, monitoring/tick, tick-health      │
 └─────────────┬────────────────────────────────────┬───────────────────────────┘
               │                                    │   POST /monitoring/tick
               │  GET /monitoring/websites          │   {website_id, region_id, rt_ms, status}
@@ -110,7 +110,7 @@ Express 5 (TypeScript) single-file app (`apps/api/index.ts`), run on the Bun run
 - **Database access**: exclusively through `packages/store` (`import { prisma } from "store/client"`).
 - **CORS**: allow list of the frontend origins (`https://statusbus.byaniket.site`,
   `http://localhost:3000`).
-- **Endpoints** (8): see `docs/WORKFLOW.md` for the full reference table.
+- **Endpoints**: see `docs/WORKFLOW.md` for the full reference table.
 
 ### 4.2 `apps/fe` — Frontend (Next.js 15)
 
@@ -230,9 +230,9 @@ rows (India=1, US=2) is a prerequisite for consumers.
 | Frontend | Next.js 15 (App Router, Turbopack), Tailwind v4, shadcn/ui |
 | Workers | Plain Bun/Node processes (producer, consumer) |
 | Queue | Redis 7 Streams on **Upstash** (`packages/redisq`) |
-| Database | PostgreSQL via **Neon** (Prisma 7, `@prisma/adapter-pg`) |
+| Database | PostgreSQL 18 via **Cloud SQL** (Prisma 7, `@prisma/adapter-pg`, Unix-socket connector) |
 | Tests | Bun test runner + axios integration tests |
-| Deployment | Docker / docker-compose, kind (local); **live**: Cloud Run (api/fe) + Neon + Upstash + kubeadm worker mesh (see below) |
+| Deployment | Docker / docker-compose, kind (local); **live**: Cloud Run (api/fe) + Cloud SQL + Upstash + kubeadm worker mesh (see below) |
 | Worker infra | GCP: kubeadm cluster (`asia-south1-a`, on-demand control plane + 2 spot workers) + standalone spot consumer VM (`us-central1-a`); bootstrap via VM startup scripts, join token + CA hash in Secret Manager |
 
 ## 7. Design Decisions & Tradeoffs
@@ -245,7 +245,7 @@ rows (India=1, US=2) is a prerequisite for consumers.
   region that scales linearly by region count.
 - **Central API + Postgres**: all writes funnel through the API; workers never touch the DB
   directly (recently refactored from direct Prisma calls). This keeps the DB ACL simple
-  (only the API connects, via a Neon connection string held in Secret Manager) and gives a
+  (only the API connects, via a Cloud SQL socket URL held in Secret Manager) and gives a
   natural choke point for auth.
 - **Region id doubles as the consumer-group name**: keeps worker config to two env vars
   (`REGION_ID`, `CONSUMER_ID`) at the cost of coupling region identity to the queue machinery.

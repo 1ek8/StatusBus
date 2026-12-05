@@ -44,10 +44,12 @@ gcloud compute ssh ubuntu@k8s-control-plane --zone=$ZONE \
 # Workload pods
 ... --command='sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl -n statusbus-workloads get pods -o wide'
 
-# Recent ticks (Neon, from local shell with gcloud + psql available)
+# Recent ticks per region (works with the Cloud SQL socket URL)
 source gcp-infra/k8s/variables.env
-DB_URL="$(gcloud secrets versions access latest --secret=statusbus-db-url --project=$PROJECT_ID)"
-psql "$DB_URL" -c "SELECT region_id, count(*), max(t.\"createdAt\") FROM \"WebsiteTick\" t GROUP BY 1;"
+KEY="$(gcloud secrets versions access latest --secret=statusbus-internal-key --project=$PROJECT_ID)"
+curl -s -H "x-internal-key: $KEY" "$API_URL/monitoring/tick-health"
+
+# Direct psql needs the Cloud SQL Auth Proxy (the secret holds a /cloudsql socket URL).
 ```
 
 **What "healthy" looks like:** 3 `Ready` nodes; producer + 2 consumer pods
@@ -235,8 +237,9 @@ supported** — it is the plan the whole bootstrap was built around:
   the cluster CA. On start, the bootstrap-script skip-init path refreshes the join token.
 - **Workers + US consumer** are disposable MIG members — sized to `0` (VMs + disks
   deleted), recreated from the pinned templates on resume (the chaos-tested path).
-- **Cloud Run / Neon / Upstash keep running** at ~zero cost while paused (scale-to-zero /
-  autosuspend / idle). The public UI stays reachable with frozen data.
+- **Cloud Run and Upstash keep running** at ~zero cost while paused (scale-to-zero / idle),
+  while **Cloud SQL stays up and continues to bill** (~$11–13/mo; there is no stop-on-idle).
+  The public UI stays reachable with frozen data.
 
 Managed by two idempotent scripts:
 

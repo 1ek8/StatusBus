@@ -8,8 +8,8 @@
 # plane (bootstrap skips init and only refreshes the join token) and scales the
 # MIGs back up from the pinned templates.
 #
-# Left running (≈ free at rest): Cloud Run api/fe (scale-to-zero), Neon
-# (autosuspend), Upstash (idle). The public UI stays reachable with frozen data.
+# Left running: Cloud Run api/fe (scale-to-zero), Cloud SQL (the instance stays
+# up and keeps billing), Upstash (idle). The public UI stays reachable with frozen data.
 #
 # Usage:   ./pause.sh [--verify]
 #   --verify  run health checks first; abort WITHOUT pausing if unhealthy.
@@ -138,5 +138,5 @@ fi
 pause_resources
 
 log "done. compute cost is now ≈ zero (control-plane disk storage only, ~\$1-2/mo)."
-log "still running (≈ free at rest): Cloud Run api/fe, Neon, Upstash."
+log "still running: Cloud Run api/fe, Cloud SQL (billed), Upstash."
 log "resume with:  ./resume.sh --verify"
