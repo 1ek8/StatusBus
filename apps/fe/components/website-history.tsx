@@ -78,13 +78,26 @@ const fmtRt = (v: number | null | undefined): string => {
 const fmtRange = (startIso: string, bucketSec: number): string => {
     const start = new Date(startIso);
     const end = new Date(start.getTime() + bucketSec * 1000);
-    const opts: Intl.DateTimeFormatOptions = {
+
+    // Daily-or-longer buckets: show a date range rather than two identical
+    // times (e.g. "Dec 3, 5:30am – 5:30am" -> "Dec 3 – Dec 4").
+    if (bucketSec >= 86400) {
+        const dateOpts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+        return `${start.toLocaleDateString(undefined, dateOpts)} – ${end.toLocaleDateString(undefined, dateOpts)}`;
+    }
+
+    const startOpts: Intl.DateTimeFormatOptions = {
         month: "short",
         day: "numeric",
         hour: "2-digit",
         minute: "2-digit",
     };
-    return `${start.toLocaleString(undefined, opts)} – ${end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+    const startStr = start.toLocaleString(undefined, startOpts);
+    const endStr =
+        start.toDateString() === end.toDateString()
+            ? end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+            : end.toLocaleString(undefined, startOpts);
+    return `${startStr} – ${endStr}`;
 };
 
 const fmtShort = (startIso: string, window: WindowKey): string => {

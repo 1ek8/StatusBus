@@ -194,8 +194,8 @@ app.get("/websites", authMiddleWare, async (req, res) =>{
 // --- Uptime history: bucketed ticks for the per-website uptime graph ---
 // Windows are UTC epoch-aligned so both series and tick buckets share boundaries.
 const HISTORY_WINDOWS = {
-    "24h": { bucketSec: 1800, buckets: 48 }, // 30-min buckets
-    "7d": { bucketSec: 14400, buckets: 42 }, // 4-hour buckets
+    "24h": { bucketSec: 900, buckets: 96 }, // 15-min buckets
+    "7d": { bucketSec: 3600, buckets: 168 }, // 1-hour buckets
     "30d": { bucketSec: 86400, buckets: 30 }, // 1-day buckets
     "90d": { bucketSec: 86400, buckets: 90 }, // 1-day buckets
     "180d": { bucketSec: 86400, buckets: 180 }, // 1-day buckets
