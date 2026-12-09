@@ -1,7 +1,6 @@
-# StatusBus India consumer — 2 replicas spread across the spot workers by
-# hostname anti-affinity. REGION_ID=1 matches the India consumer group; each
-# pod uses its own name as the Redis consumer ID so replicas never steal each
-# other's messages (see apps/consumer/index.ts).
+# StatusBus India consumer — single replica co-located on the consolidated
+# control-plane VM. REGION_ID=1 matches the India consumer group; the pod uses
+# its own name as the Redis consumer ID (see apps/consumer/index.ts).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,7 +10,7 @@ metadata:
     app: statusbus-consumer
     region: india
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: statusbus-consumer
@@ -23,15 +22,12 @@ spec:
     spec:
       imagePullSecrets:
         - name: gcp-artifact-registry-key
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: statusbus-consumer
-                topologyKey: kubernetes.io/hostname
+      nodeSelector:
+        nodeType: control-plane
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: consumer
           image: asia-south1-docker.pkg.dev/statusbus-prod-1ek8/statusbus/statusbus-consumer:latest
@@ -54,8 +50,8 @@ spec:
                 name: statusbus-worker-env
           resources:
             requests:
-              memory: "128Mi"
-              cpu: "100m"
+              memory: "64Mi"
+              cpu: "50m"
             limits:
               memory: "512Mi"
               cpu: "500m"
