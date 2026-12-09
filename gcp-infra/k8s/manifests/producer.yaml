@@ -27,7 +27,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: producer
-          image: asia-south1-docker.pkg.dev/statusbus-app-1ek8/statusbus/statusbus-producer:latest
+          image: asia-south1-docker.pkg.dev/statusbus-prod-1ek8/statusbus/statusbus-producer:latest
           imagePullPolicy: Always
           env:
             - name: API_URL

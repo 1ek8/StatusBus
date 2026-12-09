@@ -34,7 +34,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: consumer
-          image: asia-south1-docker.pkg.dev/statusbus-app-1ek8/statusbus/statusbus-consumer:latest
+          image: asia-south1-docker.pkg.dev/statusbus-prod-1ek8/statusbus/statusbus-consumer:latest
           imagePullPolicy: Always
           env:
             - name: API_URL

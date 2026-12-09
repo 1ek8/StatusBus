@@ -6,15 +6,15 @@
 
 This runbook covers the common day-2 operations for the live StatusBus worker
 mesh (GCP kubeadm cluster + standalone US spot consumer). All commands assume the
-GCP project `statusbus-app-1ek8`, zone `asia-south1-a` (India) /
-`us-central1-a` (US), and an SSH key at `/tmp/sbk8s/k8s-key`.
+GCP project `statusbus-prod-1ek8`, zone `asia-south1-a` (India) /
+`us-central1-a` (US), and an SSH key at `~/.ssh/k8s-iap`.
 
 Environment helper (run in any shell):
 
 ```bash
-export PROJECT_ID=statusbus-app-1ek8
+export PROJECT_ID=statusbus-prod-1ek8
 export ZONE=asia-south1-a   # or us-central1-a for the US VM
-SSH_KEY=/tmp/sbk8s/k8s-key
+SSH_KEY="$HOME/.ssh/k8s-iap"
 ```
 
 ---
