@@ -66,6 +66,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 log "running consumer ($CONSUMER_IMAGE) against $API_URL"
+docker pull "$CONSUMER_IMAGE" || log "docker pull failed; using cached image"
 docker rm -f us-consumer >/dev/null 2>&1 || true
 docker run -d \
   --name us-consumer \
@@ -77,6 +78,7 @@ docker run -d \
   -e REDIS_URL="$(sm_get statusbus-redis-url)" \
   -e REGION_ID=2 \
   -e CONSUMER_ID=us-consumer-1 \
+  -e JOB_MAX_AGE_SEC=600 \
   "$CONSUMER_IMAGE"
 
 log "us-consumer bootstrap complete"

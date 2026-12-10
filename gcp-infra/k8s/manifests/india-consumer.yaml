@@ -45,6 +45,8 @@ spec:
               value: "60"
             - name: CONSUMER_RECLAIM_INTERVAL_SEC
               value: "300"
+            - name: JOB_MAX_AGE_SEC
+              value: "600"
           envFrom:
             - secretRef:
                 name: statusbus-worker-env

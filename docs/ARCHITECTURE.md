@@ -145,6 +145,11 @@ Express 5 (TypeScript) single-file app (`apps/api/index.ts`), run on the Bun run
 - For each job: `axios.get(url, { timeout: 10_000 })`; on resolve → `status: "Up"`, on
   reject → `status: "Down"` — where `rt_ms = Date.now() - startTime`; then
   `POST /monitoring/tick` (with `x-internal-key`) and `XACK` the event, always (`.finally`).
+- **Stale-job skipping:** Redis stream IDs carry the enqueue time. Jobs older than
+  `JOB_MAX_AGE_SEC` (default **600 s = 2× the 300 s producer interval**) are ACKed without
+  probing. A long outage therefore re-probes at most the last two cycles per website
+  instead of replaying hours of duplicate checks (which wastes compute and can trip
+  anti-DDoS), and the outage window stays an honest gap.
 - Up to 5 probes run concurrently per batch (`Promise.all`).
 
 ### 4.5 `packages/store` — Prisma data layer

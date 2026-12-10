@@ -9,6 +9,19 @@ const REGION_ID = process.env.REGION_ID!;
 const CONSUMER_ID = process.env.CONSUMER_ID!;
 const CONSUMER_POLL_MS = (parseInt(process.env.CONSUMER_POLL_SEC || "60", 10)) * 1000;
 const CONSUMER_RECLAIM_MS = (parseInt(process.env.CONSUMER_RECLAIM_INTERVAL_SEC || "300", 10)) * 1000;
+// Skip jobs older than 2x the producer interval (default 300s). A long outage
+// leaves one job per website per cycle in the stream; replaying hours of them
+// would hammer the same URLs (and can trip anti-DDoS) for no historical value,
+// because ticks are stamped at probe time anyway. With a 600s threshold at most
+// the last 2 cycles per website are actually re-probed.
+const JOB_MAX_AGE_MS = (parseInt(process.env.JOB_MAX_AGE_SEC || "600", 10)) * 1000;
+
+// Redis stream IDs are "<millisecondsTime>-<sequence>"; the first part is the
+// enqueue time. Returns the age in ms, or null if the id is malformed.
+function streamIdAgeMs(id: string): number | null {
+    const enqueuedMs = Number(id.split("-")[0]);
+    return Number.isFinite(enqueuedMs) ? Date.now() - enqueuedMs : null;
+}
 
 if (!REGION_ID) {
     throw new Error("Region not provided");
@@ -92,9 +105,33 @@ class WebsiteListConsumer{
         }
     }
 
-    private async jobProcessor(messages: StreamEntry<MessageType>[]){
-        const promisesArray = messages.map(async ({ id, message }) => await this.fetchWebsite(id, message.url, message.id))        
-        await Promise.all(promisesArray)
+    private async jobProcessor(messages: StreamEntry<MessageType>[]) {
+        const fresh: StreamEntry<MessageType>[] = [];
+        let skipped = 0;
+
+        for (const msg of messages) {
+            const ageMs = streamIdAgeMs(msg.id);
+            if (ageMs !== null && ageMs > JOB_MAX_AGE_MS) {
+                try {
+                    await xAck(REGION_ID, msg.id);
+                } catch (ackError) {
+                    console.log("couldnt ack stale message with ID : ", msg.id);
+                    console.log(ackError);
+                }
+                skipped++;
+                continue;
+            }
+            fresh.push(msg);
+        }
+
+        if (skipped > 0) {
+            console.log(`Skipped ${skipped} stale job(s) older than ${Math.round(JOB_MAX_AGE_MS / 1000)}s (acked, no probe)`);
+        }
+
+        if (fresh.length > 0) {
+            const promisesArray = fresh.map(async ({ id, message }) => await this.fetchWebsite(id, message.url, message.id))
+            await Promise.all(promisesArray)
+        }
     }
 
     private async fetchWebsite(id: string, messageUrl: string, websiteId: string) {
