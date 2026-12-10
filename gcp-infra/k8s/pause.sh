@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# StatusBus — pause the worker compute to save GCP credits.
+# StatusBus — pause the two-VM worker mesh to save GCP credits.
 #
-# Idempotent. Scales the worker + US-consumer MIGs to zero (their instances are
-# disposable by design) and STOPS — never deletes — the on-demand control
-# plane, whose persistent boot disk holds etcd + the cluster CA and survives
-# the stop. On resume, pause.sh's counterpart `resume.sh` starts the control
-# plane (bootstrap skips init and only refreshes the join token) and scales the
-# MIGs back up from the pinned templates.
+# Stops (never deletes) the on-demand India control plane and the spot US
+# consumer VM. Both keep their boot disks, so `resume.sh` is a start plus health
+# checks. The India VM runs the producer + India consumer; the US VM runs the
+# real region-2 consumer.
 #
 # Left running: Cloud Run api/fe (scale-to-zero), Cloud SQL (the instance stays
-# up and keeps billing), Upstash (idle). The public UI stays reachable with frozen data.
+# up and keeps billing), Upstash (idle). The public UI stays reachable with
+# frozen data.
 #
 # Usage:   ./pause.sh [--verify]
 #   --verify  run health checks first; abort WITHOUT pausing if unhealthy.
@@ -22,9 +21,8 @@ SRC="variables.env"
 . "$HERE/$SRC"
 
 SSH_KEY="${SSH_KEY:-$([ -f "$HOME/.ssh/k8s-iap" ] && echo "$HOME/.ssh/k8s-iap" || echo /tmp/sbk8s/k8s-key)}"
-CONTROL_NAME="k8s-control-plane"
-WORKERS_MIG="k8s-workers"
-US_MIG="us-consumers"
+CONTROL_NAME="${CONTROL_NAME:-k8s-control-plane}"
+US_CONSUMER_NAME="${US_CONSUMER_NAME:-us-consumer}"
 
 VERIFY=0
 for arg in "$@"; do
@@ -38,10 +36,14 @@ log() { echo "[pause] $(date -u +%H:%M:%S) $*"; }
 fail() { echo "[pause] ERROR: $*" >&2; exit 1; }
 
 # kubectl on the control plane via IAP SSH (quiet-passes gcloud's per-call noise).
+# Args are shell-escaped (%q) so complex kubectl args arrive intact remotely.
 k8s() {
+    local arg c=""
+    for arg in "$@"; do c+="$(printf ' %q' "$arg")"; done
+    c="${c# }"
     gcloud compute ssh "ubuntu@$CONTROL_NAME" --zone="$CLUSTER_ZONE" \
         --ssh-key-file="$SSH_KEY" --tunnel-through-iap \
-        --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $*" \
+        --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $c" \
         </dev/null 2>&1 | grep -vE "WARNING:|NumPy|cloud.google.com/iap"
     return "${PIPESTATUS[0]}"
 }
@@ -80,55 +82,46 @@ for r in d.get("regions", []):
     psql "$db" -c 'SELECT t.region_id, count(*), max(t."createdAt") AS latest FROM "WebsiteTick" t GROUP BY 1 ORDER BY 1;' 2>/dev/null
 }
 
-# last tick timestamp per region (best-effort; informational only)
 tick_latest() {
     tick_table || echo "tick check unavailable — skipping tick check" >&2
 }
 
 preflight_check() {
-    local nodes
+    local nodes ready pods running
     nodes="$(k8s get nodes --no-headers 2>&1 || true)"
     [ -n "$nodes" ] || fail "cannot reach the cluster — fix before pausing, or run without --verify"
     log "nodes:"
     echo "$nodes"
-    local ready
     ready="$(printf '%s\n' "$nodes" | grep -cw Ready || true)"
-    [ "$ready" -ge 3 ] || fail "expected 3 Ready nodes, found $ready — fix before pausing, or run without --verify"
+    [ "$ready" -ge 1 ] || fail "expected 1 Ready node, found $ready — fix before pausing, or run without --verify"
 
-    local pods
     pods="$(k8s -n statusbus-workloads get pods --no-headers 2>&1 || true)"
     log "workloads:"
     echo "$pods"
-    local running
     running="$(printf '%s\n' "$pods" | awk '$3=="Running"' | wc -l | tr -d ' ')"
-    [ -n "$running" ] && [ "$running" -ge 3 ] \
-        || fail "expected producer + 2 consumers Running, found ${running:-0} — fix before pausing, or run without --verify"
+    [ -n "$running" ] && [ "$running" -ge 2 ] \
+        || fail "expected producer + India consumer Running, found ${running:-0} — fix before pausing, or run without --verify"
 
+    log "US consumer VM: $(instance_state "$US_CONSUMER_NAME" "$US_ZONE")"
     log "ticks (informational — a >~10 min gap is suspicious):"
     tick_latest || true
     log "pre-flight OK"
 }
 
-pause_resources() {
-    log "scaling $WORKERS_MIG to 0"
-    gcloud compute instance-groups managed resize "$WORKERS_MIG" \
-        --zone="$CLUSTER_ZONE" --size=0 --project="$PROJECT_ID" \
-        2>&1 | grep -vE "WARNING:|cloud.google.com/iap" || true
-
-    log "scaling $US_MIG to 0"
-    gcloud compute instance-groups managed resize "$US_MIG" \
-        --zone="$US_ZONE" --size=0 --project="$PROJECT_ID" \
-        2>&1 | grep -vE "WARNING:|cloud.google.com/iap" || true
-
-    local st
-    st="$(instance_state "$CONTROL_NAME" "$CLUSTER_ZONE")"
+stop_vm() { # $1=vm $2=zone
+    local name="$1" zone="$2" st
+    st="$(instance_state "$name" "$zone")"
     if [ "$st" = "RUNNING" ]; then
-        log "stopping $CONTROL_NAME (boot disk/etcd persist)"
-        gcloud compute instances stop "$CONTROL_NAME" \
-            --zone="$CLUSTER_ZONE" --project="$PROJECT_ID"
+        log "stopping $name ($zone; boot disk persists)"
+        gcloud compute instances stop "$name" --zone="$zone" --project="$PROJECT_ID"
     else
-        log "$CONTROL_NAME already $st; nothing to do"
+        log "$name already $st; nothing to do"
     fi
+}
+
+pause_resources() {
+    stop_vm "$CONTROL_NAME" "$CLUSTER_ZONE"
+    stop_vm "$US_CONSUMER_NAME" "$US_ZONE"
 }
 
 if [ "$VERIFY" -eq 1 ]; then
@@ -137,6 +130,6 @@ fi
 
 pause_resources
 
-log "done. compute cost is now ≈ zero (control-plane disk storage only, ~\$1-2/mo)."
+log "done. compute is stopped; disk storage only (~\$2-3/mo for both VMs)."
 log "still running: Cloud Run api/fe, Cloud SQL (billed), Upstash."
 log "resume with:  ./resume.sh --verify"

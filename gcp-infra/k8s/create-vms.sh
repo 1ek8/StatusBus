@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# StatusBus cloud provisioning for the consolidated single-VM era.
+# StatusBus cloud provisioning — two-VM era.
+#
 # Creates:
-#   1. k8s-control-plane       VM (asia-south1)   — kubeadm init
-# The control-plane node also runs the producer and both consumers, so no
-# worker/US MIGs are needed. Also grants the default compute SA the Secret
-# Manager role the startup scripts depend on, and ensures the required
-# firewall rules exist.
+#   1. k8s-control-plane  on-demand VM (asia-south1) — kubeadm init, producer +
+#      India consumer
+#   2. us-consumer        spot VM (us-central1)      — real REGION_ID=2 consumer
+#
+# Also grants the default compute SA the Secret Manager + Artifact Registry
+# access the startup scripts need, and ensures the firewall rules exist.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +16,10 @@ SRC="variables.env"
 # shellcheck source=/dev/null
 source "$HERE/$SRC"
 
-CONTROL_NAME="k8s-control-plane"
+CONTROL_NAME="${CONTROL_NAME:-k8s-control-plane}"
+US_CONSUMER_NAME="${US_CONSUMER_NAME:-us-consumer}"
+US_CONSUMER_MACHINE_TYPE="${US_CONSUMER_MACHINE_TYPE:-e2-small}"
+US_CONSUMER_BOOT_DISK_SIZE="${US_CONSUMER_BOOT_DISK_SIZE:-20}"
 
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
 COMPUTE_SA="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
@@ -41,7 +46,7 @@ gcloud compute firewall-rules create allow-iap-ssh \
     --target-tags="$NETWORK_TAG" \
     --quiet >/dev/null 2>&1 || true
 
-log "3/3 control plane VM"
+log "3/3 VMs — India control plane (on-demand) + US consumer (spot)"
 if ! gcloud compute instances describe "$CONTROL_NAME" --zone="$CLUSTER_ZONE" --project="$PROJECT_ID" >/dev/null 2>&1; then
   gcloud compute instances create "$CONTROL_NAME" \
     --project="$PROJECT_ID" \
@@ -53,9 +58,28 @@ if ! gcloud compute instances describe "$CONTROL_NAME" --zone="$CLUSTER_ZONE" --
     --metadata-from-file=startup-script="$HERE/bootstrap/control-plane.sh" \
     --scopes=cloud-platform \
     --tags="$NETWORK_TAG" \
-    --labels=role=control-plane
+    --labels=role=control-plane \
+    --provisioning-model=STANDARD
 else
-  log "control plane VM already exists; skipping create"
+  log "$CONTROL_NAME already exists; skipping create"
+fi
+
+if ! gcloud compute instances describe "$US_CONSUMER_NAME" --zone="$US_ZONE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  gcloud compute instances create "$US_CONSUMER_NAME" \
+    --project="$PROJECT_ID" \
+    --zone="$US_ZONE" \
+    --machine-type="$US_CONSUMER_MACHINE_TYPE" \
+    --image-family="$IMAGE_FAMILY" --image-project="$IMAGE_PROJECT" \
+    --boot-disk-size="$US_CONSUMER_BOOT_DISK_SIZE" --boot-disk-type=pd-standard \
+    --metadata-from-file=startup-script="$HERE/bootstrap/us-consumer.sh" \
+    --metadata="api-url=$API_URL,consumer-image=$CONSUMER_IMAGE" \
+    --scopes=cloud-platform \
+    --tags="$NETWORK_TAG" \
+    --labels=role=consumer,region=us \
+    --provisioning-model=SPOT \
+    --instance-termination-action=STOP
+else
+  log "$US_CONSUMER_NAME already exists; skipping create"
 fi
 
 log "done."
