@@ -70,7 +70,7 @@ docker pull "$CONSUMER_IMAGE" || log "docker pull failed; using cached image"
 docker rm -f us-consumer >/dev/null 2>&1 || true
 docker run -d \
   --name us-consumer \
-  --restart unless-stopped \
+  --restart on-failure:5 \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
   -e API_URL="$API_URL" \
