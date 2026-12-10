@@ -62,17 +62,17 @@ The worker mesh is the "infrastructure" half and is documented in its own readme
 - Day-2 procedures (node loss, disk reattach, image rebuild, join-token refresh):
   [`docs/RUNBOOK.md`](./RUNBOOK.md).
 
-Cost baseline (as of the k8s rollout, `e2-small`, asia-south1 + us-central1):
+Cost baseline (as of the k8s rollout, `e2-small` India / `e2-micro` US, asia-south1 + us-central1):
 
 | Resource | Model | ~$/mo |
 | --- | --- | --- |
 | k8s-control-plane | on-demand | ~15 |
-| us-consumer | spot | ~4 |
+| us-consumer | spot | ~2–3 |
 | VM disks (30 GB + 20 GB) | pd-standard | ~2 |
 | Upstash Redis | free tier | 0 |
 | Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~33–38** |
+| **Total** | | **~31–36** |
 
 ## 2. Local Development — docker-compose
 

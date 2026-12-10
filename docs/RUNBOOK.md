@@ -24,7 +24,7 @@ SSH_KEY="$HOME/.ssh/k8s-iap"
 | VM | Zone | Model | Role | Start via |
 | --- | --- | --- | --- | --- |
 | `k8s-control-plane` | `asia-south1-a` | on-demand, e2-small | etcd + apiserver + **producer** + India **consumer** | `gcp-infra/k8s/create-vms.sh` |
-| `us-consumer` | `us-central1-a` | spot, e2-small | US **consumer** (group 2, Docker) | `create-vms.sh` / `resume.sh` |
+| `us-consumer` | `us-central1-a` | spot, e2-micro | US **consumer** (group 2, Docker) | `create-vms.sh` / `resume.sh` |
 
 Secrets (GCP Secret Manager): `statusbus-db-url`, `statusbus-redis-url`,
 `statusbus-internal-key`, `k8s-join-command`, `k8s-puller-key` (Artifact Registry
@@ -71,7 +71,7 @@ gcloud compute instances attach-disk k8s-control-plane \
 # Recreate the VM (startup script will see kubelet.conf → skip init,
 # rejoin from the persistent etcd data; it also regenerates the join token)
 gcloud compute instances create k8s-control-plane \
-    --zone=$ZONE --machine-type=e2-small --on-demand \
+    --zone=$ZONE --machine-type=e2-small --provisioning-model=STANDARD \
     --metadata-from-file=startup-script=gcp-infra/k8s/bootstrap/control-plane.sh \
     ...
 # (use the exact flags from create-vms.sh; copy-paste is fine)

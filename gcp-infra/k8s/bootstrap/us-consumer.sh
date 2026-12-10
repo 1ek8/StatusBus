@@ -51,6 +51,20 @@ if [ -z "$API_URL" ] || [ -z "$CONSUMER_IMAGE" ]; then
   exit 1
 fi
 
+# On a later boot the startup script can race docker.service. Make sure the
+# daemon is enabled and actually accepting connections before running the
+# container, otherwise `docker run` fails and the consumer stays down.
+systemctl enable --now docker >/dev/null 2>&1 || true
+for i in $(seq 1 30); do
+  if docker info >/dev/null 2>&1; then break; fi
+  log "waiting for docker daemon ($i/30)"
+  sleep 2
+done
+if ! docker info >/dev/null 2>&1; then
+  log "FATAL: docker daemon not ready"
+  exit 1
+fi
+
 log "running consumer ($CONSUMER_IMAGE) against $API_URL"
 docker rm -f us-consumer >/dev/null 2>&1 || true
 docker run -d \

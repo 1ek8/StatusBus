@@ -96,14 +96,14 @@ kubectl get pods -A
   `region_id=2` (US).
 - Spot test: preempt/stop the US consumer (`gcloud compute instances stop us-consumer --zone=us-central1-a`) and confirm `./resume.sh` brings the container back; consumer group `2` recovers pending probes via `XAUTOCLAIM`.
 
-## Cost baseline (e2-small, asia-south1 + us-central1)
+## Cost baseline (e2-small India, e2-micro US, asia-south1 + us-central1)
 
 | Resource | Model | ~$/mo |
 | --- | --- | --- |
 | k8s-control-plane | on-demand | ~15 |
-| us-consumer | spot | ~4 |
+| us-consumer | spot | ~2–3 |
 | VM disks (30 GB + 20 GB) | pd-standard | ~2 |
 | Upstash Redis | free tier | 0 |
 | Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~33–38** |
+| **Total** | | **~31–36** |
