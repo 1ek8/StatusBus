@@ -6,16 +6,15 @@
 This is the active deployment for StatusBus worker infrastructure.
 It replaces the legacy `gcp-infra/*.yaml` manifests (which targeted the
 decommissioned project). The live public edge stays on Cloud Run
-(`statusbus-api` / `statusbus-fe`); this cluster runs **only the
-workers** (producer + India consumer) plus a standalone spot VM for the US
-consumer.
+(`statusbus-api` / `statusbus-fe`); this cluster runs the producer + India
+consumer on a single node, plus a standalone spot VM for the US consumer.
 
 ```
-             Cloud Run (asia-south1)                 kubeadm cluster (asia-south1-a)
-  users ─▶ FE/API ───────┐                          ┌─ k8s-control-plane (on-demand, producer)
-                         │  /monitoring/*           └─ k8s-worker-1/2 (spot, consumer REGION_ID=1)
-                         ▼
-                    Cloud SQL Postgres (asia-south1) Upstash Redis (ap-south-1)  ◀──── us-consumer (spot, us-central1-a)
+             Cloud Run (asia-south1)                 kubeadm single-node cluster (asia-south1-a)
+  users ─▶ FE/API ───────┐                          └─ k8s-control-plane (on-demand)
+                         │  /monitoring/*               ├─ producer
+                         ▼                              └─ India consumer REGION_ID=1
+                    Cloud SQL Postgres (asia-south1) Upstash Redis (ap-south-1)  ◀──── us-consumer (spot VM, us-central1-a)
 ```
 
 ## Order of operations
@@ -43,9 +42,9 @@ consumer.
    ```bash
    ./create-vms.sh
    ```
-5. After the control plane finishes `kubeadm init` (a few minutes), the spot
-   workers auto-join from the join command published to Secret Manager, and
-   the `us-consumer` container starts probing from us-central1.
+5. After the control plane finishes `kubeadm init` (a few minutes), apply the
+   workloads below; the `us-consumer` container starts probing from
+   us-central1 in parallel.
 
 ## Applying the worker workloads
 
@@ -53,31 +52,30 @@ consumer.
 # one-time: Artifact Registry pull secret + worker env secrets + namespace
 ./setup-cluster-secrets.sh
 
-# producer (control plane) + India consumers (anti-affinity across spot workers)
+# producer + India consumer (both on the single control-plane node)
 { cat manifests/producer.yaml; printf '\n---\n'; cat manifests/india-consumer.yaml; } \
   | gcloud compute ssh k8s-control-plane --zone=asia-south1-a --tunnel-through-iap \
       --command='sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl apply -f -'
 ```
 
-The control-plane bootstrap switches Calico from IP-in-IP to **VXLAN**: GCP drops
-IP-in-IP (protocol 4), so without the patch pods on different nodes cannot reach
-each other (worker → CoreDNS times out). VXLAN uses `udp/4789`, which the
-`allow-k8s-internal` firewall rule permits.
+The control-plane bootstrap switches Calico from IP-in-IP to **VXLAN** (GCP drops
+IP-in-IP, protocol 4). With a single node this is not strictly required, but the
+patch is kept so the cluster still behaves if a second node is added.
 
 ## Self-healing model
 
-- **Control plane:** on-demand, etcd/apiserver on a persistent boot disk. If
-  the VM is ever recreated, reattach the disk — the bootstrap skips init
+- **Control plane (India):** on-demand, etcd/apiserver on a persistent boot disk.
+  If the VM is ever recreated, reattach the disk — the bootstrap skips init
   (`/etc/kubernetes/kubelet.conf` present) and only refreshes the join token.
-- **Workers:** spot (`--provisioning-model=SPOT`). Spot VMs in a MIG must use
-  `--instance-termination-action=STOP` (DELETE is rejected by GCP for MIGs).
-  On preemption the instance enters TERMINATED state and the MIG recreates it
-  from the template; the startup script installs the runtime and re-joins via
-  the Secret Manager join command. Tokens are created with `--ttl=0`
-  (cluster-lifetime).
-- **US consumer:** spot MIG in us-central1-a; the container respawns after
-  eviction, picking up where consumer-group `2` left off (Redis `XAUTOCLAIM`
-  recovers in-flight probes).
+  It is not spot, so GCP does not preempt it.
+- **US consumer:** standalone spot VM in us-central1-a (not a MIG). On
+  preemption it enters TERMINATED and stays stopped; start it with
+  `gcloud compute instances start us-consumer --zone=us-central1-a` (or
+  `./resume.sh`). The startup script installs the runtime on first boot and
+  relaunches the container on later boots; consumer group `2` resumes pending
+  probes via Redis `XAUTOCLAIM`.
+- **No worker MIGs:** the producer and India consumer run on the single
+  control-plane node.
 
 > Background on the GCP constraints hit during bring-up (pretty-printed Secret
 > Manager JSON, `br_netfilter`, `/etc/containerd`, template pinning): see
@@ -96,17 +94,16 @@ kubectl get pods -A
 
 - Ticks from both regions land in Cloud SQL; API keys: `region_id=1` (India) and
   `region_id=2` (US).
-- Spot test: delete a worker (`gcloud compute instances delete k8s-worker-…`)
-  and confirm the group creates a replacement that rejoins Ready.
+- Spot test: preempt/stop the US consumer (`gcloud compute instances stop us-consumer --zone=us-central1-a`) and confirm `./resume.sh` brings the container back; consumer group `2` recovers pending probes via `XAUTOCLAIM`.
 
 ## Cost baseline (e2-small, asia-south1 + us-central1)
 
 | Resource | Model | ~$/mo |
 | --- | --- | --- |
 | k8s-control-plane | on-demand | ~15 |
-| 2 workers | spot | ~8 |
 | us-consumer | spot | ~4 |
+| VM disks (30 GB + 20 GB) | pd-standard | ~2 |
 | Upstash Redis | free tier | 0 |
 | Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~39–43** |
+| **Total** | | **~33–38** |

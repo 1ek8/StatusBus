@@ -11,8 +11,8 @@ database. Users register, add websites through a web dashboard, and see the late
 status/response time for each site.
 
 The multi-region deployment (live) runs the **edge** (API + dashboard) on Cloud Run and the
-**monitoring mesh** on disposable VMs per region — India consumers on a self-managed
-kubeadm cluster, the US consumer on a standalone spot VM:
+**monitoring mesh** on two VMs — the India producer + consumer on an on-demand kubeadm
+control-plane node, the US consumer on a standalone spot VM:
 
 - The **API and database are centralized** (Cloud Run + Cloud SQL Postgres; Redis on Upstash).
 - A **single shared Redis Stream** fans monitoring jobs out to every region.
@@ -232,8 +232,8 @@ rows (India=1, US=2) is a prerequisite for consumers.
 | Queue | Redis 7 Streams on **Upstash** (`packages/redisq`) |
 | Database | PostgreSQL 18 via **Cloud SQL** (Prisma 7, `@prisma/adapter-pg`, Unix-socket connector) |
 | Tests | Bun test runner + axios integration tests |
-| Deployment | Docker / docker-compose, kind (local); **live**: Cloud Run (api/fe) + Cloud SQL + Upstash + kubeadm worker mesh (see below) |
-| Worker infra | GCP: kubeadm cluster (`asia-south1-a`, on-demand control plane + 2 spot workers) + standalone spot consumer VM (`us-central1-a`); bootstrap via VM startup scripts, join token + CA hash in Secret Manager |
+| Deployment | Docker / docker-compose, kind (local); **live**: Cloud Run (api/fe) + Cloud SQL + Upstash + two-VM mesh (see below) |
+| Worker infra | GCP: on-demand kubeadm control plane (`asia-south1-a`, producer + India consumer) + standalone spot consumer VM (`us-central1-a`); bootstrap via VM startup scripts, join token + CA hash in Secret Manager |
 
 ## 7. Design Decisions & Tradeoffs
 

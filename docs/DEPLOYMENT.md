@@ -32,10 +32,10 @@ bundled output.
          │                       ▲
          │   /monitoring/* (x-internal-key)   │  GET /monitoring/websites (producer, 5 min)
          ▼                       │            ▼
-   kubeadm cluster (asia-south1-a)      Upstash Redis (ap-south-1, free tier)
-   ├─ k8s-control-plane (on-demand) ▶ producer + XADD → stream statusbus:web
-   └─ k8s-worker-1/2 (spot, MIG)     ▶ consumer REGION_ID=1 (x2, anti-affinity)
-   us-consumers (spot MIG, us-central1-a) ▶ consumer REGION_ID=2 (docker, standalone)
+   kubeadm single-node cluster (asia-south1-a)  Upstash Redis (ap-south-1, free tier)
+   └─ k8s-control-plane (on-demand) ▶ producer + XADD → stream statusbus:web
+                                    ▶ consumer REGION_ID=1
+   us-consumer (spot VM, us-central1-a) ▶ consumer REGION_ID=2 (docker)
 ```
 
 | Layer | Where | Character |
@@ -43,8 +43,8 @@ bundled output.
 | FE + API | Cloud Run, `asia-south1` | always-on, behind Cloudflare; domain `statusbus.byaniket.site` / `api-statusbus.byaniket.site` |
 | Database | **Cloud SQL** Postgres 18 (`asia-south1-a`) | instance `statusbus-db` (`db-f1-micro`, zonal, 10 GB SSD, daily backups); Cloud Run attaches it with `--add-cloudsql-instances` and connects over the Unix socket; URL in Secret Manager as `statusbus-db-url` (frozen Neon fallback in `statusbus-db-url-neon`) |
 | Redis | **Upstash** (`ap-south-1`) | free tier (500 K commands/mo, currently ~160 K est.); URL in Secret Manager as `statusbus-redis-url` |
-| India consumers | kubeadm cluster `asia-south1-a` | control plane (on-demand, `e2-small`) + 2 spot workers (MIG), consumer group `1` |
-| US consumer | standalone spot VM `us-central1-a` (MIG) | dockerized consumer, group `2`, `CONSUMER_ID` from container hostname |
+| India control plane | kubeadm cluster `asia-south1-a` | single on-demand node running the producer + India consumer (group `1`); no worker MIGs |
+| US consumer | standalone spot VM `us-consumer` in `us-central1-a` | dockerized consumer, group `2`, `CONSUMER_ID` from container hostname |
 | Secrets | GCP Secret Manager | `statusbus-db-url`, `statusbus-redis-url`, `statusbus-internal-key`, `k8s-join-command` (+ SM admin on the compute SA) |
 | Cost guardrail | GCP budget | INR 2500 (~$30) on billing account, thresholds 60/90/100 %, default email alerts (`gcp-infra/k8s/create-budget.sh`) |
 
@@ -67,12 +67,12 @@ Cost baseline (as of the k8s rollout, `e2-small`, asia-south1 + us-central1):
 | Resource | Model | ~$/mo |
 | --- | --- | --- |
 | k8s-control-plane | on-demand | ~15 |
-| 2 workers | spot | ~8 |
 | us-consumer | spot | ~4 |
+| VM disks (30 GB + 20 GB) | pd-standard | ~2 |
 | Upstash Redis | free tier | 0 |
 | Cloud SQL (`db-f1-micro`, 10 GB) | zonal | ~11–13 |
 | Cloud Run api/fe | as-used | ~1–2 |
-| **Total** | | **~39–43** |
+| **Total** | | **~33–38** |
 
 ## 2. Local Development — docker-compose
 
@@ -160,8 +160,8 @@ by the VMs' startup scripts at boot.
 
 Worker image tags are set in `gcp-infra/k8s/variables.env` (`CONSUMER_IMAGE`,
 `PRODUCER_IMAGE`, `US_CONSUMER_IMAGE`) and baked into the VM bootstrap at
-`create-vms.sh` time; after a rebuild, roll the MIGs (see
-[`docs/RUNBOOK.md`](./RUNBOOK.md) §4).
+`create-vms.sh` time; after a rebuild, restart the US VM and rollout-restart the
+India consumer (see [`docs/RUNBOOK.md`](./RUNBOOK.md) §5).
 
 > The older GitHub Actions pipeline (`deploy.yml`, `KUBE_CONFIG_DATA` secret) deployed the
 > API to the decommissioned GKE cluster and is no longer used.

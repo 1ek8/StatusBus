@@ -83,7 +83,7 @@ Full detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `packages/redisq` | Redis Streams wrapper (xAdd / consumer groups / ack) |
 | `packages/shared-types` | Shared queue types (`MessageType`, `StreamEntry`) |
 | `kind-deploy` | Local Kubernetes manifests + `deploy.sh` bootstrap |
-| `gcp-infra/k8s` | Live worker mesh: kubeadm bootstrap scripts, spot MIGs, cluster secrets, manifests |
+| `gcp-infra/k8s` | Live worker mesh: kubeadm bootstrap scripts, VM setup, cluster secrets, manifests |
 
 The whole design rationale (why Redis Streams, why fan-out, why central Postgres) is
 documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -187,9 +187,9 @@ Three targets are supported — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for
 3. **GCP (live)** — the public edge (FE + API) runs on **Cloud Run** behind Cloudflare
    (`https://statusbus.byaniket.site` / `https://api-statusbus.byaniket.site`), PostgreSQL
    on **Cloud SQL**, Redis on **Upstash**. The monitoring mesh runs on **GCP compute**: a
-   self-managed kubeadm cluster in `asia-south1-a` (on-demand control plane running the
-   producer + 2 spot workers running the India consumer) plus a standalone spot consumer
-   VM in `us-central1-a` for the US vantage. Bring-up and ops:
+   self-managed kubeadm cluster in `asia-south1-a` (single on-demand control-plane node
+   running the producer + India consumer) plus a standalone spot consumer VM in
+   `us-central1-a` for the US vantage. Bring-up and ops:
    [`gcp-infra/k8s/README.md`](gcp-infra/k8s/README.md) and
    [docs/RUNBOOK.md](docs/RUNBOOK.md). Masthead deploys auto via Cloud Build triggers
    `statusbus-api-deploy` / `statusbus-fe-deploy`. Worker images are pushed with

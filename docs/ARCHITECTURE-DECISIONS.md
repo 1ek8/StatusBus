@@ -148,6 +148,12 @@ A is the plan.
   Run Unix socket), which removes the extra ocean hop for the India-side API. Tick volume is
   tiny, so the US consumer writing to Mumbai is acceptable. Neon was left frozen as a
   fallback (secret `statusbus-db-url-neon`).
+- **Topology revision (2026-12-10).** A short-lived consolidation to a single spot VM
+  (one node running the producer, the India consumer and a second "US" consumer) was
+  reverted the same day. It broke two things: region 2 was no longer physically in the US,
+  and a single spot VM took the whole monitor offline on preemption. The live topology is
+  now: on-demand India control plane (producer + India consumer) + a standalone spot US
+  consumer VM.
 - **Real probing means physical location.** A `REGION_ID=2` consumer sitting on the Mumbai
   cluster would write ticks *labeled* "US" from a Mumbai machine. "Region" is a physical
   fact, not a config flag: the probe must originate from a US data center.
