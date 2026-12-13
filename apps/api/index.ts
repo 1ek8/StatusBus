@@ -203,17 +203,28 @@ const HISTORY_WINDOWS = {
 
 interface HistoryRow {
     t: Date;
+    region_id: string;
     up: number;
     down: number;
     unknown: number;
     avg_rt_ms: number | null;
 }
 
+interface RegionBucketStats {
+    up: number;
+    down: number;
+    unknown: number;
+    checks: number;
+    avgRtMs: number | null;
+}
+
+const REGION_NAMES: Record<string, string> = { "1": "India", "2": "US" };
+
 app.get("/website/:websiteId/history", authMiddleWare, async (req, res) => {
     const window = String(req.query.window ?? "");
     const cfg = HISTORY_WINDOWS[window as keyof typeof HISTORY_WINDOWS];
     if (!cfg) {
-        return res.status(400).json({ error: "window must be one of: 24h, 7d, 30d" });
+        return res.status(400).json({ error: "window must be one of: 24h, 7d, 30d, 90d, 180d" });
     }
     const website = await prisma.website.findFirst({
         where: { user_id: req.user_id, id: req.params.websiteId },
@@ -234,10 +245,14 @@ app.get("/website/:websiteId/history", authMiddleWare, async (req, res) => {
                 ) AT TIME ZONE 'UTC' AS t
                 FROM generate_series(0, ${cfg.buckets - 1}::int) AS i
             ),
+            regions(region_id) AS (
+                VALUES ('1'), ('2')
+            ),
             tick_buckets AS (
                 SELECT
                     floor(extract(epoch FROM tk."createdAt") / ${cfg.bucketSec}::double precision)::bigint
                         * ${cfg.bucketSec}::bigint AS bucket_ts,
+                    tk.region_id,
                     COUNT(*) FILTER (WHERE tk.status = 'Up')::int      AS up,
                     COUNT(*) FILTER (WHERE tk.status = 'Down')::int     AS down,
                     COUNT(*) FILTER (WHERE tk.status = 'Unknown')::int  AS unknown,
@@ -246,39 +261,107 @@ app.get("/website/:websiteId/history", authMiddleWare, async (req, res) => {
                 WHERE tk.website_id = ${website.id}
                   AND tk."createdAt" >= now()
                         - make_interval(secs => (${cfg.buckets}::int * ${cfg.bucketSec}::int)::double precision)
-                GROUP BY 1
+                GROUP BY 1, 2
             )
             SELECT s.t,
+                   r.region_id,
                    COALESCE(k.up, 0)      AS up,
                    COALESCE(k.down, 0)    AS down,
                    COALESCE(k.unknown, 0) AS unknown,
                    k.avg_rt_ms            AS avg_rt_ms
             FROM series s
-            LEFT JOIN tick_buckets k ON k.bucket_ts = extract(epoch FROM s.t)::bigint
-            ORDER BY s.t
+            CROSS JOIN regions r
+            LEFT JOIN tick_buckets k
+                ON k.bucket_ts = extract(epoch FROM s.t)::bigint
+               AND k.region_id = r.region_id
+            ORDER BY s.t, r.region_id
         `;
+
+        const bucketsByTime = new Map<
+            string,
+            {
+                t: Date;
+                up: number;
+                down: number;
+                unknown: number;
+                rtWeightedSum: number;
+                rtChecks: number;
+                regions: Record<string, RegionBucketStats>;
+            }
+        >();
+        const regionTotals: Record<string, { up: number; down: number; unknown: number }> = {
+            "1": { up: 0, down: 0, unknown: 0 },
+            "2": { up: 0, down: 0, unknown: 0 },
+        };
+
+        for (const r of rows) {
+            const key = r.t.toISOString();
+            let bucket = bucketsByTime.get(key);
+            if (!bucket) {
+                bucket = { t: r.t, up: 0, down: 0, unknown: 0, rtWeightedSum: 0, rtChecks: 0, regions: {} };
+                bucketsByTime.set(key, bucket);
+            }
+            const checks = r.up + r.down + r.unknown;
+            bucket.regions[r.region_id] = {
+                up: r.up,
+                down: r.down,
+                unknown: r.unknown,
+                checks,
+                avgRtMs: r.avg_rt_ms === null ? null : Math.round(r.avg_rt_ms),
+            };
+            bucket.up += r.up;
+            bucket.down += r.down;
+            bucket.unknown += r.unknown;
+            if (r.avg_rt_ms !== null && checks > 0) {
+                bucket.rtWeightedSum += r.avg_rt_ms * checks;
+                bucket.rtChecks += checks;
+            }
+            const regionTotal = regionTotals[r.region_id];
+            if (regionTotal) {
+                regionTotal.up += r.up;
+                regionTotal.down += r.down;
+                regionTotal.unknown += r.unknown;
+            }
+        }
+
+        const buckets = [...bucketsByTime.values()].map((b) => ({
+            t: b.t,
+            up: b.up,
+            down: b.down,
+            unknown: b.unknown,
+            checks: b.up + b.down + b.unknown,
+            avgRtMs: b.rtChecks === 0 ? null : Math.round(b.rtWeightedSum / b.rtChecks),
+            regions: b.regions,
+        }));
 
         let up = 0;
         let down = 0;
         let unknown = 0;
-        for (const r of rows) {
-            up += r.up;
-            down += r.down;
-            unknown += r.unknown;
+        for (const b of buckets) {
+            up += b.up;
+            down += b.down;
+            unknown += b.unknown;
         }
         const checks = up + down + unknown;
+
+        const regionSummaries = Object.keys(REGION_NAMES).map((id) => {
+            const t = regionTotals[id] ?? { up: 0, down: 0, unknown: 0 };
+            const c = t.up + t.down + t.unknown;
+            return {
+                id,
+                name: REGION_NAMES[id],
+                uptimePct: c === 0 ? null : Math.round((t.up / c) * 100000) / 1000,
+                totals: { ...t, checks: c },
+            };
+        });
+
         res.json({
             window,
             bucketSec: cfg.bucketSec,
             uptimePct: checks === 0 ? null : Math.round((up / checks) * 100000) / 1000,
             totals: { up, down, unknown, checks },
-            buckets: rows.map((r) => ({
-                t: r.t,
-                up: r.up,
-                down: r.down,
-                unknown: r.unknown,
-                avgRtMs: r.avg_rt_ms === null ? null : Math.round(r.avg_rt_ms),
-            })),
+            regions: regionSummaries,
+            buckets,
         });
     } catch (error) {
         console.error("History fetch failed:", error);
