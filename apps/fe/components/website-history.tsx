@@ -90,6 +90,11 @@ const COLORS = {
     empty: "#334155",
 };
 
+// Shared between the bar strip and the latency chart so their plot areas line
+// up exactly: same left margin + same Y-axis gutter on both charts.
+const CHART_MARGIN = { top: 4, right: 20, left: 46 } as const;
+const Y_AXIS_WIDTH = 46;
+
 const ZERO_STATS: RegionStats = { up: 0, down: 0, unknown: 0, checks: 0, avgRtMs: null };
 
 function statsForBucket(b: RawBucket, regionKey: RegionKey): RegionStats {
@@ -386,9 +391,17 @@ const WebsiteHistory: React.FC<WebsiteHistoryProps> = ({ websiteId }) => {
                         {/* Uptime bar strip */}
                         <div className="px-2">
                             <ResponsiveContainer width="100%" height={72}>
-                                <BarChart data={buckets} margin={{ top: 4, right: 20, left: 46, bottom: 0 }} barCategoryGap={2}>
+                                <BarChart data={buckets} margin={{ ...CHART_MARGIN, bottom: 0 }} barCategoryGap={2}>
                                     <XAxis dataKey="shortLabel" hide />
-                                    <YAxis hide domain={[0, 1]} width={46} />
+                                    {/* Invisible, not hidden: a hidden YAxis stops reserving
+                                        its gutter, which shifted the bars left of the line chart. */}
+                                    <YAxis
+                                        width={Y_AXIS_WIDTH}
+                                        domain={[0, 1]}
+                                        tick={false}
+                                        axisLine={false}
+                                        tickLine={false}
+                                    />
                                     <Tooltip
                                         cursor={{ fill: "rgba(148,163,184,0.08)" }}
                                         content={<UptimeTooltip bucketSec={history.bucketSec} regionKey={regionKey} />}
@@ -405,7 +418,7 @@ const WebsiteHistory: React.FC<WebsiteHistoryProps> = ({ websiteId }) => {
                         {/* Latency lines */}
                         <div className="px-2">
                             <ResponsiveContainer width="100%" height={190}>
-                                <LineChart data={buckets} margin={{ top: 4, right: 20, left: 46, bottom: 4 }}>
+                                <LineChart data={buckets} margin={{ ...CHART_MARGIN, bottom: 4 }}>
                                     <XAxis
                                         dataKey="shortLabel"
                                         stroke="#64748b"
@@ -420,7 +433,7 @@ const WebsiteHistory: React.FC<WebsiteHistoryProps> = ({ websiteId }) => {
                                         fontSize={11}
                                         tickLine={false}
                                         axisLine={false}
-                                        width={46}
+                                        width={Y_AXIS_WIDTH}
                                         tickFormatter={(v: number) => fmtRt(v)}
                                         domain={["auto", "auto"]}
                                     />
