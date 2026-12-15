@@ -42,18 +42,19 @@ app.use(cors({
 app.post("/user/signup", async (req, res) => {
     const user_data = SignupInput.safeParse(req.body);
     if (!user_data.success){
-        res.status(403).send("");
+        res.status(403).json({ error: "Invalid signup data" });
         return;
     }
+    const { username, name, email } = user_data.data;
+    const normalizedEmail = email ? email.toLowerCase() : null;
     try {
         const hashedPassword = await bcrypt.hash(user_data.data.password, 10);
-        const { username, name, email } = user_data.data;
         let user = await prisma.user.create({
             data: {
                 username,
                 password: hashedPassword,
                 name: name ? name : null,
-                email: email ? email.toLowerCase() : null,
+                email: normalizedEmail,
             }
         })
         res.json({
@@ -61,12 +62,17 @@ app.post("/user/signup", async (req, res) => {
         })
     } catch (error: any) {
         if (error?.code === "P2002") {
-            const target = Array.isArray(error?.meta?.target)
-                ? error.meta.target.join(",")
-                : String(error?.meta?.target ?? "");
-            return res.status(409).json({
-                error: target.includes("email") ? "Email is already in use" : "Username is already taken",
-            });
+            if (normalizedEmail) {
+                const existingEmail = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+                if (existingEmail) {
+                    return res.status(409).json({ error: "Email is already in use" });
+                }
+            }
+            const existingUsername = await prisma.user.findUnique({ where: { username } });
+            if (existingUsername) {
+                return res.status(409).json({ error: "Username is already taken" });
+            }
+            return res.status(409).json({ error: "Username or email is already in use" });
         }
         console.error("Signup failed:", error);
         return res.status(503).json({ error: "Service temporarily unavailable" });
@@ -160,12 +166,19 @@ app.patch("/user/me", authMiddleWare, async (req, res) => {
         return res.json(user);
     } catch (error: any) {
         if (error?.code === "P2002") {
-            const target = Array.isArray(error?.meta?.target)
-                ? error.meta.target.join(",")
-                : String(error?.meta?.target ?? "");
-            return res.status(409).json({
-                error: target.includes("email") ? "Email is already in use" : "Username is already taken",
-            });
+            if (data.email) {
+                const existingEmail = await prisma.user.findUnique({ where: { email: data.email } });
+                if (existingEmail && existingEmail.id !== req.user_id) {
+                    return res.status(409).json({ error: "Email is already in use" });
+                }
+            }
+            if (data.username) {
+                const existingUsername = await prisma.user.findUnique({ where: { username: data.username } });
+                if (existingUsername && existingUsername.id !== req.user_id) {
+                    return res.status(409).json({ error: "Username is already taken" });
+                }
+            }
+            return res.status(409).json({ error: "Username or email is already in use" });
         }
         if (error?.code === "P2025") {
             return res.status(404).json({ error: "User not found" });
