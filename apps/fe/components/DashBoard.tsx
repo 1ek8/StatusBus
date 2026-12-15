@@ -2,7 +2,6 @@
 import React, { useEffect, useState } from 'react';
 import {
     Monitor,
-    User,
     X,
     LogOut,
     Edit3,
@@ -14,6 +13,7 @@ import {
 } from 'lucide-react';
 
 import axios from 'axios';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { BACKEND_URL } from '../lib/utils';
 import { getToken, clearToken } from '../lib/auth'; 
@@ -41,6 +41,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onLogout }) => {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [addError, setAddError] = useState<string | null>(null);
+    const [user, setUser] = useState<{ username: string; name: string | null } | null>(null);
 
     const handleSessionExpired = () => {
         clearToken();
@@ -84,6 +85,32 @@ const Dashboard: React.FC<DashboardProps> = ({ onLogout }) => {
     useEffect(() => {
         fetchWebsites();
     }, []);
+
+    useEffect(() => {
+        const fetchMe = async () => {
+            try {
+                const response = await axios.get(`${BACKEND_URL}/user/me`, {
+                    headers: { Authorization: `Bearer ${getToken()}` },
+                });
+                setUser(response.data);
+            } catch (err) {
+                if (axios.isAxiosError(err) && err.response?.status === 401) {
+                    clearToken();
+                    router.push('/signin');
+                }
+            }
+        };
+        fetchMe();
+    }, [router]);
+
+    const displayName = user?.name?.trim() || user?.username || "Account";
+    const initials =
+        displayName
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((part) => part[0]?.toUpperCase() ?? "")
+            .join("") || "?";
 
     const upSites = websites.filter(site => site.status === 'Up').length;
     const downSites = websites.filter(site => site.status === 'Down').length;
@@ -159,10 +186,16 @@ const Dashboard: React.FC<DashboardProps> = ({ onLogout }) => {
                         </div>
 
                         <div className="flex items-center space-x-4">
-                            <div className="flex items-center space-x-2 text-slate-300">
-                                <User className="h-5 w-5" />
-                                <span className="hidden sm:inline">john@example.com</span>
-                            </div>
+                            <Link
+                                href="/profile"
+                                className="flex items-center space-x-2 text-slate-300 hover:text-white transition-colors"
+                                title="Profile & settings"
+                            >
+                                <span className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-semibold">
+                                    {initials}
+                                </span>
+                                <span className="hidden sm:inline">{displayName}</span>
+                            </Link>
                             <button
                                 onClick={onLogout}
                                 className="flex items-center space-x-2 text-slate-400 hover:text-white transition-colors px-3 py-2 rounded-lg hover:bg-slate-700"

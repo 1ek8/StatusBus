@@ -11,7 +11,9 @@ const SignUp: React.FC = () => {
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [formData, setFormData] = useState({
+        name: '',
         username: '',
+        email: '',
         password: '',
         confirmPassword: ''
     });
@@ -22,12 +24,20 @@ const SignUp: React.FC = () => {
         e.preventDefault();
         setError('');
 
-        if (!passwordsMatch) {
-            setError('Passwords do not match.');
+        if (!formData.name.trim()) {
+            setError('Please enter your name.');
             return;
         }
         if (!formData.username.trim() || !formData.password) {
             setError('Please enter a username and password.');
+            return;
+        }
+        if (formData.password.length < 8) {
+            setError('Password must be at least 8 characters.');
+            return;
+        }
+        if (!passwordsMatch) {
+            setError('Passwords do not match.');
             return;
         }
 
@@ -35,16 +45,19 @@ const SignUp: React.FC = () => {
         try {
             await axios.post(`${BACKEND_URL}/user/signup`, {
                 username: formData.username.trim(),
-                password: formData.password
+                password: formData.password,
+                name: formData.name.trim(),
+                ...(formData.email.trim() ? { email: formData.email.trim() } : {}),
             });
             router.push('/signin');
         } catch (err) {
             if (axios.isAxiosError(err)) {
                 const status = err.response?.status;
+                const data = err.response?.data as { error?: string } | undefined;
                 if (status === 409) {
-                    setError('That username is already taken. Try signing in instead.');
+                    setError(data?.error || 'That username is already taken. Try signing in instead.');
                 } else if (status === 400 || status === 403) {
-                    setError('That username is not valid. Please try another one.');
+                    setError(data?.error || 'That username is not valid. Please try another one.');
                 } else if (status && status >= 500) {
                     setError('The service is temporarily unavailable. Please try again in a moment.');
                 } else if (!err.response) {
@@ -98,6 +111,23 @@ const SignUp: React.FC = () => {
                 <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
                     <div className="space-y-4">
                         <div>
+                            <label htmlFor="name" className="block text-sm font-medium text-slate-300 mb-2">
+                                Full name
+                            </label>
+                            <input
+                                id="name"
+                                name="name"
+                                type="text"
+                                required
+                                autoComplete="name"
+                                value={formData.name}
+                                onChange={handleChange}
+                                className="appearance-none relative block w-full px-3 py-3 border border-slate-600 placeholder-slate-400 text-white bg-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
+                                placeholder="Your full name"
+                            />
+                        </div>
+
+                        <div>
                             <label htmlFor="username" className="block text-sm font-medium text-slate-300 mb-2">
                                 Username
                             </label>
@@ -109,6 +139,23 @@ const SignUp: React.FC = () => {
                                 value={formData.username}
                                 onChange={handleChange}
                                 className="appearance-none relative block w-full px-3 py-3 border border-slate-600 placeholder-slate-400 text-white bg-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
+                                placeholder="Choose a username"
+                            />
+                        </div>
+
+                        <div>
+                            <label htmlFor="email" className="block text-sm font-medium text-slate-300 mb-2">
+                                Email <span className="text-slate-500">(optional)</span>
+                            </label>
+                            <input
+                                id="email"
+                                name="email"
+                                type="email"
+                                autoComplete="email"
+                                value={formData.email}
+                                onChange={handleChange}
+                                className="appearance-none relative block w-full px-3 py-3 border border-slate-600 placeholder-slate-400 text-white bg-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
+                                placeholder="you@example.com"
                             />
                         </div>
 
@@ -123,10 +170,11 @@ const SignUp: React.FC = () => {
                                     type={showPassword ? 'text' : 'password'}
                                     autoComplete="new-password"
                                     required
+                                    minLength={8}
                                     value={formData.password}
                                     onChange={handleChange}
                                     className="appearance-none relative block w-full px-3 py-3 pr-10 border border-slate-600 placeholder-slate-400 text-white bg-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
-                                    placeholder="Create a strong password"
+                                    placeholder="At least 8 characters"
                                 />
                                 <button
                                     type="button"
