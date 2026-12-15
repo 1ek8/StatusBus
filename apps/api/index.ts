@@ -2,7 +2,7 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { prisma }  from "store/client";
-import { AuthInput, MonitoringTickInput, WebsiteInput } from "./types";
+import { AuthInput, SignupInput, ProfileUpdateInput, ChangePasswordInput, DeleteAccountInput, MonitoringTickInput, WebsiteInput } from "./types";
 import { authMiddleWare, internalAuth } from "./middleware";
 import { assertPublicUrl } from "./lib/validateUrl";
 import cors from "cors";
@@ -35,22 +35,25 @@ app.use(cors({
     "http://localhost:3000" // local development
   ],
   credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"]
 }))
 
 app.post("/user/signup", async (req, res) => {
-    const user_data = AuthInput.safeParse(req.body);
+    const user_data = SignupInput.safeParse(req.body);
     if (!user_data.success){
         res.status(403).send("");
         return;
     }
     try {
         const hashedPassword = await bcrypt.hash(user_data.data.password, 10);
+        const { username, name, email } = user_data.data;
         let user = await prisma.user.create({
             data: {
-                username: user_data.data.username,
-                password: hashedPassword
+                username,
+                password: hashedPassword,
+                name: name ? name : null,
+                email: email ? email.toLowerCase() : null,
             }
         })
         res.json({
@@ -58,7 +61,12 @@ app.post("/user/signup", async (req, res) => {
         })
     } catch (error: any) {
         if (error?.code === "P2002") {
-            return res.status(409).json({ error: "Username is already taken" });
+            const target = Array.isArray(error?.meta?.target)
+                ? error.meta.target.join(",")
+                : String(error?.meta?.target ?? "");
+            return res.status(409).json({
+                error: target.includes("email") ? "Email is already in use" : "Username is already taken",
+            });
         }
         console.error("Signup failed:", error);
         return res.status(503).json({ error: "Service temporarily unavailable" });
@@ -108,6 +116,116 @@ app.post("/user/signin", async (req, res) => {
         return;
     }
 })
+
+app.get("/user/me", authMiddleWare, async (req, res) => {
+    try {
+        const user = await prisma.user.findUnique({
+            where: { id: req.user_id },
+            select: { id: true, username: true, name: true, email: true, createdAt: true },
+        });
+        if (!user) {
+            return res.status(404).json({ error: "User not found" });
+        }
+        return res.json(user);
+    } catch (error) {
+        console.error("Profile fetch failed:", error);
+        return res.status(503).json({ error: "Service temporarily unavailable" });
+    }
+});
+
+app.patch("/user/me", authMiddleWare, async (req, res) => {
+    const parsed = ProfileUpdateInput.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ error: "Invalid profile data" });
+    }
+    const data: { name?: string | null; username?: string; email?: string | null } = {};
+    if (parsed.data.name !== undefined) {
+        data.name = parsed.data.name && parsed.data.name.length > 0 ? parsed.data.name : null;
+    }
+    if (parsed.data.username !== undefined) {
+        data.username = parsed.data.username;
+    }
+    if (parsed.data.email !== undefined) {
+        data.email = parsed.data.email ? parsed.data.email.toLowerCase() : null;
+    }
+    if (Object.keys(data).length === 0) {
+        return res.status(400).json({ error: "Nothing to update" });
+    }
+    try {
+        const user = await prisma.user.update({
+            where: { id: req.user_id },
+            data,
+            select: { id: true, username: true, name: true, email: true, createdAt: true },
+        });
+        return res.json(user);
+    } catch (error: any) {
+        if (error?.code === "P2002") {
+            const target = Array.isArray(error?.meta?.target)
+                ? error.meta.target.join(",")
+                : String(error?.meta?.target ?? "");
+            return res.status(409).json({
+                error: target.includes("email") ? "Email is already in use" : "Username is already taken",
+            });
+        }
+        if (error?.code === "P2025") {
+            return res.status(404).json({ error: "User not found" });
+        }
+        console.error("Profile update failed:", error);
+        return res.status(503).json({ error: "Service temporarily unavailable" });
+    }
+});
+
+app.post("/user/change-password", authMiddleWare, async (req, res) => {
+    const parsed = ChangePasswordInput.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ error: "New password must be between 8 and 72 characters" });
+    }
+    try {
+        const user = await prisma.user.findUnique({ where: { id: req.user_id } });
+        if (!user) {
+            return res.status(404).json({ error: "User not found" });
+        }
+        const matches =
+            (await bcrypt.compare(parsed.data.currentPassword, user.password)) ||
+            user.password === parsed.data.currentPassword;
+        if (!matches) {
+            return res.status(400).json({ error: "Current password is incorrect" });
+        }
+        const hashed = await bcrypt.hash(parsed.data.newPassword, 10);
+        await prisma.user.update({ where: { id: user.id }, data: { password: hashed } });
+        return res.json({ ok: true });
+    } catch (error) {
+        console.error("Change password failed:", error);
+        return res.status(503).json({ error: "Service temporarily unavailable" });
+    }
+});
+
+app.delete("/user/me", authMiddleWare, async (req, res) => {
+    const parsed = DeleteAccountInput.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ error: "Password is required" });
+    }
+    try {
+        const user = await prisma.user.findUnique({ where: { id: req.user_id } });
+        if (!user) {
+            return res.status(404).json({ error: "User not found" });
+        }
+        const matches =
+            (await bcrypt.compare(parsed.data.password, user.password)) ||
+            user.password === parsed.data.password;
+        if (!matches) {
+            return res.status(400).json({ error: "Password is incorrect" });
+        }
+        await prisma.$transaction([
+            prisma.website.deleteMany({ where: { user_id: user.id } }),
+            prisma.user.delete({ where: { id: user.id } }),
+        ]);
+        return res.json({ ok: true });
+    } catch (error) {
+        console.error("Delete account failed:", error);
+        return res.status(503).json({ error: "Service temporarily unavailable" });
+    }
+});
 
 app.post("/website", authMiddleWare, async (req, res) => {
     const parsed = WebsiteInput.safeParse(req.body);
